@@ -1,7 +1,5 @@
 # Fish Audio Duplex API Starter
 
-> **Preview — invitation only.** Access to the Fish Audio Duplex API is currently limited to selected customers. A public repository does not grant service access.
-
 A browser demo for an interruptible voice agent. Speak to a fictional diner order taker, ask about the menu, change an order, and see the resulting actions on screen.
 
 The application uses **TypeScript**, with a **React** browser interface and a **Node.js** server. Fish Audio Duplex API handles the live voice connection; **Gemini on Vertex AI** generates replies and selects tools.
@@ -11,7 +9,7 @@ The application uses **TypeScript**, with a **React** browser interface and a **
 You need:
 
 - Node.js 20 or later and npm.
-- An invitation to the Fish Audio Duplex API preview and service credentials.
+- A Fish Audio API key with API credit.
 - A Google Cloud project with Vertex AI access and a service account JSON file.
 - A browser with microphone access.
 
@@ -21,7 +19,7 @@ Copy the configuration template:
 cp config.example.toml config.toml
 ```
 
-Edit `config.toml` with your Realtime endpoint and credentials, then set the path to your Vertex AI service account file. The template explains the settings. Keep both credential files on your server; `config.toml` is ignored by Git.
+Edit `config.toml` with your Fish Audio API key and the path to your Vertex AI service account file. The template explains the settings. Keep both credential files on your server; `config.toml` is ignored by Git.
 
 Install dependencies and start development mode:
 
