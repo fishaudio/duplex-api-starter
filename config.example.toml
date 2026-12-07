@@ -9,8 +9,8 @@ port = 8080
 endpoint = "wss://api.fish.audio/v1/duplex/converse"
 
 # Authentication scheme:
-#   - "bearer" -> sends `Authorization: Bearer <token>` (Production Fish API Key)
-#   - "basic"  -> sends `Authorization: Basic base64(<username>:<password>)` (Preview / Gateway Basic Auth)
+#   - "bearer" -> sends `Authorization: Bearer <token>` (Fish Audio API Key)
+#   - "basic"  -> sends `Authorization: Basic base64(<username>:<password>)` (Gateway Basic Auth)
 auth_scheme = "bearer"
 token = ""
 username = ""
