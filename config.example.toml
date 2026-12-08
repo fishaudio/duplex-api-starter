@@ -1,5 +1,6 @@
 # Copy this file to `config.toml` and fill in your credentials before starting a call:
 #   cp config.example.toml config.toml
+# You need a Fish Audio API key and one LLM: [gemini], [openai], or [vertex_ai] below.
 
 [server]
 port = 8080
@@ -21,6 +22,32 @@ token = ""
 # Demo default: Clara. Pick a preset in the UI or use a custom Fish Voice Library ID.
 # An explicit empty string uses the service default instead of Clara.
 reference_id = "1c8ce946e6c847e6a3b32a88cce2a1e4"
+
+[llm]
+# Which LLM writes the agent's replies and picks its tools:
+#   "auto"      -> the first of vertex_ai, gemini, openai whose credentials are set below (the default)
+#   "gemini"    -> Gemini API with a Google AI Studio key (the quickest to set up)
+#   "openai"    -> OpenAI, or any OpenAI-compatible server (OpenRouter, Groq, vLLM, Ollama, ...)
+#   "vertex_ai" -> Gemini on Vertex AI with a service account, on the priority PayGo tier
+provider = "auto"
+
+[gemini]
+# Google AI Studio API key (https://aistudio.google.com/apikey). Empty: the GEMINI_API_KEY environment variable.
+api_key = ""
+default_model = "gemini-3.8-flash"
+
+[openai]
+# OpenAI API key. Empty: the OPENAI_API_KEY environment variable. A local server may need none.
+api_key = ""
+# Any OpenAI-compatible Chat Completions endpoint, for example:
+#   https://openrouter.ai/api/v1, https://api.groq.com/openai/v1, http://localhost:8000/v1 (vLLM),
+#   http://localhost:11434/v1 (Ollama)
+base_url = "https://api.openai.com/v1"
+# The model as that endpoint names it, e.g. "gpt-6-luna", or "meta-llama/llama-3.3-70b-instruct" on OpenRouter.
+default_model = "gpt-6-luna"
+# Sent only to OpenAI reasoning models (o-series, gpt-5 and later). Keep "none": it is the fastest, and
+# Chat Completions calls their tools only with "none". Empty sends nothing.
+reasoning_effort = "none"
 
 [vertex_ai]
 # Path to your Google Cloud Service Account JSON file with Vertex AI User permissions

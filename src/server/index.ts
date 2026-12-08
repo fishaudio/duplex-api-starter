@@ -2,12 +2,22 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
-import type { AuthScheme, MetaResponse } from "../shared/types.ts";
+import type {
+  AuthScheme,
+  LlmPingRequest,
+  LlmPingResult,
+  LlmProviderId,
+  MetaResponse,
+  ServerMessage,
+  VertexTier,
+} from "../shared/types.ts";
 import { AmbienceMixer, preloadAmbienceAsset } from "./ambience.ts";
-import { GEMINI_MODELS, GeminiVoiceBrain } from "./brain.ts";
-import { buildAuthHeader, loadAndValidateConfig } from "./config.ts";
+import { VoiceBrain } from "./brain.ts";
+import { buildAuthHeader, LLM_PROVIDER_ORDER, llmMissingFields, loadAndValidateConfig } from "./config.ts";
 import { DriveThruOrderState, MENU_CATALOG } from "./driveThru.ts";
 import { describeRealtimeFailure, FishRealtimeClient } from "./fishRealtime.ts";
+import { createLlmProvider } from "./llm/index.ts";
+import { buildDriveThruPrompt, DRIVE_THRU_PING_PROMPT } from "./prompts.ts";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -16,6 +26,27 @@ const MIME_TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
 };
+
+function parseProvider(value: unknown): LlmProviderId | undefined {
+  return (LLM_PROVIDER_ORDER as unknown[]).includes(value) ? (value as LlmProviderId) : undefined;
+}
+
+function parseTier(value: unknown): VertexTier | undefined {
+  return value === "priority" || value === "normal" ? value : undefined;
+}
+
+/** The first non-empty model name of these (the new field, then its deprecated alias). */
+function parseModel(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function sendJsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
 
 function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -45,42 +76,36 @@ export async function createStarterServer(configOverridePath?: string): Promise<
     if (req.method === "GET" && url.pathname === "/api/meta") {
       const { validation } = loadAndValidateConfig(configOverridePath);
       const body: MetaResponse = {
-        models: GEMINI_MODELS,
+        models: validation.llmProviders.find((p) => p.id === validation.llmProvider)?.models ?? [],
         menu: MENU_CATALOG,
         configStatus: validation,
       };
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(body));
+      sendJsonResponse(res, 200, body);
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/gemini-ping") {
+    // `/api/gemini-ping` is the name from before other providers: it pings the configured one the same way.
+    if (req.method === "POST" && (url.pathname === "/api/llm-ping" || url.pathname === "/api/gemini-ping")) {
       try {
-        const payload = await readJsonBody(req);
+        const payload = (await readJsonBody(req)) as LlmPingRequest;
         const { config, validation } = loadAndValidateConfig(configOverridePath);
-        if (!config.vertex_ai.credentials_path) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(
-            JSON.stringify({
-              ok: false,
-              error: `Missing vertex_ai.credentials_path in ${validation.configPath}`,
-            }),
-          );
+        const provider = parseProvider(payload.provider) ?? validation.llmProvider;
+        const missing = llmMissingFields(config, provider);
+        if (missing.length > 0) {
+          const body: LlmPingResult = { ok: false, provider, error: `Missing ${missing.join("; ")} in ${validation.configPath}` };
+          sendJsonResponse(res, 400, body);
           return;
         }
-        const brain = new GeminiVoiceBrain({
-          credentialsPath: config.vertex_ai.credentials_path,
-          location: config.vertex_ai.location,
-          model: String(payload.model ?? config.vertex_ai.default_model),
-          tier: payload.tier === "normal" ? "normal" : "priority",
-          orderState: new DriveThruOrderState(),
+        const llm = createLlmProvider(config, {
+          provider,
+          model: parseModel(payload.model),
+          tier: parseTier(payload.tier),
         });
-        const ping = await brain.pingModel();
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(ping));
+        const ping = await llm.ping(buildDriveThruPrompt(undefined, "regular"), DRIVE_THRU_PING_PROMPT);
+        sendJsonResponse(res, 200, ping);
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        const body: LlmPingResult = { ok: false, error: err instanceof Error ? err.message : String(err) };
+        sendJsonResponse(res, 400, body);
       }
       return;
     }
@@ -127,17 +152,14 @@ export async function createStarterServer(configOverridePath?: string): Promise<
     let rtClient: FishRealtimeClient | null = null;
     let showRawAudio = false;
 
-    const sendJson = (msg: Record<string, unknown>) => {
+    const sendJson = (msg: ServerMessage) => {
       if (browserWs.readyState === WebSocket.OPEN) {
         browserWs.send(JSON.stringify(msg));
       }
     };
 
-    const brain = new GeminiVoiceBrain({
-      credentialsPath: initialCfg.vertex_ai.credentials_path,
-      location: initialCfg.vertex_ai.location,
-      model: initialCfg.vertex_ai.default_model,
-      tier: initialCfg.vertex_ai.default_tier,
+    const brain = new VoiceBrain({
+      llm: createLlmProvider(initialCfg),
       orderState,
       onEvent: async (channel, payload) => {
         sendJson({ kind: "event", channel, payload });
@@ -213,7 +235,11 @@ export async function createStarterServer(configOverridePath?: string): Promise<
         // Close any previous upstream socket silently without telling browser `live: false`
         // (telling browser `live: false` here would tear down the AudioContext it just opened!)
         stopActiveCall(false);
-        const { config, validation } = loadAndValidateConfig(configOverridePath);
+        // The browser may pick any configured provider; config.toml's choice otherwise.
+        const { config, validation } = loadAndValidateConfig(configOverridePath, {
+          llmProvider: parseProvider(cmd.llm_provider),
+        });
+        const llmProvider = validation.llmProvider;
 
         // Allow optional runtime endpoint/auth overrides from UI; fall back to config.toml
         const endpoint = String(cmd.endpoint ?? "").trim() || config.fish_realtime.endpoint;
@@ -228,7 +254,7 @@ export async function createStarterServer(configOverridePath?: string): Promise<
           password: String(cmd.password ?? "").trim() || config.fish_realtime.password,
         });
 
-        if (!authHeader || !config.vertex_ai.credentials_path || !fs.existsSync(config.vertex_ai.credentials_path)) {
+        if (!authHeader || llmMissingFields(config, llmProvider).length > 0) {
           sendJson({
             kind: "config_required",
             configStatus: validation,
@@ -237,10 +263,11 @@ export async function createStarterServer(configOverridePath?: string): Promise<
         }
 
         brain.resetCall();
-        brain.credentialsPath = config.vertex_ai.credentials_path;
-        brain.location = config.vertex_ai.location;
-        brain.model = String(cmd.gemini_model ?? config.vertex_ai.default_model);
-        brain.tier = cmd.gemini_tier === "normal" ? "normal" : "priority";
+        brain.llm = createLlmProvider(config, {
+          provider: llmProvider,
+          model: parseModel(cmd.llm_model, cmd.gemini_model),
+          tier: parseTier(cmd.vertex_tier ?? cmd.gemini_tier),
+        });
 
         const sampleRate = Number(cmd.sample_rate ?? 24000);
         ambience.setSampleRate(sampleRate);
@@ -279,8 +306,14 @@ export async function createStarterServer(configOverridePath?: string): Promise<
       } else if (ctype === "config.live") {
         if (cmd.ambience_enabled !== undefined) ambience.enabled = Boolean(cmd.ambience_enabled);
         if (cmd.ambience_db !== undefined) ambience.levelDb = Number(cmd.ambience_db);
-        if (cmd.gemini_model !== undefined) brain.model = String(cmd.gemini_model);
-        if (cmd.gemini_tier !== undefined) brain.tier = cmd.gemini_tier === "normal" ? "normal" : "priority";
+        // A model of another provider than the call's waits for the next `call.start`.
+        const provider = parseProvider(cmd.llm_provider);
+        if (!provider || provider === brain.llm.id) {
+          const model = parseModel(cmd.llm_model, cmd.gemini_model);
+          if (model) brain.llm.model = model;
+          const tier = parseTier(cmd.vertex_tier ?? cmd.gemini_tier);
+          if (tier && brain.llm.id === "vertex_ai") brain.llm.tier = tier;
+        }
         if (cmd.raw_audio !== undefined) showRawAudio = Boolean(cmd.raw_audio);
       } else if (ctype === "listen.pause" && rtClient) {
         rtClient.setPaused(Boolean(cmd.paused));

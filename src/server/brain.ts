@@ -1,5 +1,5 @@
 /**
- * Vertex AI Gemini Brain Orchestrator (Eager-First + Commit-Gated Tools + Priority Tier).
+ * Voice Brain Orchestrator (Eager-First + Commit-Gated Tools), for any LLM provider in `llm/`.
  *
  * Production best practices demonstrated here:
  *  1. Eager-first execution (`turn.eager` -> `for=eager_id`): begins LLM streaming immediately
@@ -14,38 +14,25 @@
  *     - `turn.committed (kind: "aside")` never cancels an already-committed active reply.
  *     - If caller barge-in / echo interrupts a reply and then resolves as `turn.dropped`
  *       (`echo`, `filler`, `nonuser`, `no_commit`) or `aside`, automatically resumes the unspoken tail.
- *     - An `aside` said while a reply is in flight is held until the reply ends, then goes to Gemini as
- *       the guest's words (`heldAsides.ts`); Gemini may answer with nothing, and then nothing is sent.
- *  5. Vertex AI Priority PayGo: sets `X-Vertex-AI-LLM-Shared-Request-Type: priority`, uses fast
- *     thinking budget/level, and preserves raw `Part[]` (`thoughtSignature`) across tool hops.
+ *     - An `aside` said while a reply is in flight is held until the reply ends, then goes to the LLM as
+ *       the guest's words (`heldAsides.ts`); the LLM may answer with nothing, and then nothing is sent.
+ *  5. One brain, three LLM providers (`llm/`): Vertex AI and the Gemini API (`@google/genai`, raw `Part[]`
+ *     kept for `thoughtSignature`), and OpenAI / OpenAI-compatible Chat Completions. Each run has an
+ *     `AbortController`: a cancelled run (`turn.resumed`, a newer turn) closes its HTTP stream.
  */
 
 import crypto from "node:crypto";
-import fs from "node:fs";
-import { GoogleGenAI, ThinkingLevel, type Content, type Part } from "@google/genai";
-import type { GeminiModelOption, GeminiPingResult, OrderSnapshot, TextRules } from "../shared/types.ts";
-import { DriveThruOrderState, getGeminiTools, READ_ONLY_TOOLS } from "./driveThru.ts";
+import type { LlmPingResult, OrderSnapshot, TextRules } from "../shared/types.ts";
+import { DRIVE_THRU_TOOLS, DriveThruOrderState, READ_ONLY_TOOLS } from "./driveThru.ts";
 import type { FishRealtimeClient } from "./fishRealtime.ts";
 import { HeldAsides } from "./heldAsides.ts";
-import { buildDriveThruPrompt } from "./prompts.ts";
+import { roundMs, type AssistantMessage, type ChatMessage, type LlmProvider, type ToolResult } from "./llm/types.ts";
+import { buildDriveThruPrompt, DRIVE_THRU_PING_PROMPT } from "./prompts.ts";
 
 /** An aside is held over a reply only when it has a word in it, not a lone sound or punctuation. */
 const HAS_WORDS = /[\p{L}\p{N}]/u;
 /** How long the `reply.done` of a stopped reply is waited for: it comes at most ~2 s after the stop. */
 const RECEIPT_WAIT_MS = 3000;
-
-export const GEMINI_MODELS: GeminiModelOption[] = [
-  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash (Recommended)" },
-  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
-];
-
-function getThinkingConfig(model: string): { thinkingBudget?: number; thinkingLevel?: ThinkingLevel } {
-  // Keep a small thinking budget for the supported Flash models.
-  if (model.startsWith("gemini-3.8") || model.startsWith("gemini-3.5")) {
-    return { thinkingBudget: 64 };
-  }
-  return { thinkingLevel: ThinkingLevel.LOW };
-}
 
 function joinSpokenChunks(head: string, tail: string): string {
   const a = head.trimEnd();
@@ -88,7 +75,9 @@ interface InFlightRun {
   firstSent: boolean;
   unsentTail: string;
   commitGate: AsyncGate;
-  stagedHistory: Content[];
+  stagedHistory: ChatMessage[];
+  /** Aborted when the run is cancelled: closes the LLM's HTTP stream. */
+  abort: AbortController;
 }
 
 interface RecoverableCut {
@@ -99,25 +88,21 @@ interface RecoverableCut {
 }
 
 export interface BrainOptions {
-  credentialsPath: string;
-  location?: string;
-  model?: string;
-  tier?: "priority" | "normal";
+  /** Writes the replies; `createLlmProvider` (`llm/index.ts`) makes one from config.toml. */
+  llm: LlmProvider;
   orderState: DriveThruOrderState;
   onEvent?: (channel: string, payload: Record<string, unknown>) => void | Promise<void>;
   onOrderUpdate?: (snapshot: OrderSnapshot) => void | Promise<void>;
   onHangupRequested?: (reason: string) => void | Promise<void>;
 }
 
-export class GeminiVoiceBrain {
-  public credentialsPath: string;
-  public location: string;
-  public model: string;
-  public tier: "priority" | "normal";
+export class VoiceBrain {
+  /** The LLM of the call: set before `call.start`; its `model` may change during a call. */
+  public llm: LlmProvider;
   public readonly orderState: DriveThruOrderState;
 
   private textRules: TextRules = {};
-  private history: Content[] = [];
+  private history: ChatMessage[] = [];
   private active: InFlightRun | null = null;
   private replyCounter = 0;
   private pendingHangup: { replyId: string; reason: string } | null = null;
@@ -141,35 +126,11 @@ export class GeminiVoiceBrain {
   private readonly onHangupRequested?: (reason: string) => void | Promise<void>;
 
   constructor(opts: BrainOptions) {
-    this.credentialsPath = opts.credentialsPath;
-    this.location = opts.location ?? "global";
-    this.model = opts.model ?? "gemini-3.8-flash";
-    this.tier = opts.tier ?? "priority";
+    this.llm = opts.llm;
     this.orderState = opts.orderState;
     this.onEvent = opts.onEvent;
     this.onOrderUpdate = opts.onOrderUpdate;
     this.onHangupRequested = opts.onHangupRequested;
-  }
-
-  private buildClient(): { ai: GoogleGenAI; projectId: string } {
-    if (!this.credentialsPath || !fs.existsSync(this.credentialsPath)) {
-      throw new Error(`Vertex credentials file not found: '${this.credentialsPath}'. Update config.toml.`);
-    }
-    const sa = JSON.parse(fs.readFileSync(this.credentialsPath, "utf8")) as { project_id: string };
-    const headers: Record<string, string> = {};
-    if (this.tier === "priority") {
-      headers["X-Vertex-AI-LLM-Request-Type"] = "shared";
-      headers["X-Vertex-AI-LLM-Shared-Request-Type"] = "priority";
-    }
-
-    const ai = new GoogleGenAI({
-      vertexai: true,
-      project: sa.project_id,
-      location: this.location,
-      googleAuthOptions: { keyFilename: this.credentialsPath },
-      httpOptions: Object.keys(headers).length > 0 ? { headers } : undefined,
-    });
-    return { ai, projectId: sa.project_id };
   }
 
   private async emit(channel: string, payload: Record<string, unknown>): Promise<void> {
@@ -197,50 +158,15 @@ export class GeminiVoiceBrain {
     if (this.active) {
       this.active.cancelled = true;
       this.active.commitGate.open();
+      this.active.abort.abort();
       this.active = null;
     }
     this.replyCounter = 0;
   }
 
-  public async pingModel(): Promise<GeminiPingResult> {
-    const { ai, projectId } = this.buildClient();
-    const t0 = performance.now();
-    let ttftMs: number | null = null;
-    let trafficType = "UNKNOWN";
-    const textChunks: string[] = [];
-
-    const stream = await ai.models.generateContentStream({
-      model: this.model,
-      contents: "Greet a guest pulling up to a neighborhood diner drive-thru speaker in one short sentence.",
-      config: {
-        systemInstruction: buildDriveThruPrompt(this.textRules, this.orderState.daypart),
-        temperature: 0.4,
-        maxOutputTokens: 512,
-        thinkingConfig: getThinkingConfig(this.model),
-      },
-    });
-
-    for await (const chunk of stream) {
-      if (chunk.usageMetadata?.trafficType) {
-        trafficType = String(chunk.usageMetadata.trafficType);
-      }
-      if (chunk.text) {
-        if (ttftMs === null) ttftMs = performance.now() - t0;
-        textChunks.push(chunk.text);
-      }
-    }
-
-    const totalMs = performance.now() - t0;
-    return {
-      ok: true,
-      project_id: projectId,
-      model: this.model,
-      tier: this.tier,
-      traffic_type: trafficType,
-      ttft_ms: Math.round((ttftMs ?? totalMs) * 10) / 10,
-      total_ms: Math.round(totalMs * 10) / 10,
-      sample_reply: textChunks.join("").trim(),
-    };
+  /** A one-sentence greeting from the LLM, timed (`/api/llm-ping`). */
+  public pingModel(): Promise<LlmPingResult> {
+    return this.llm.ping(buildDriveThruPrompt(this.textRules, this.orderState.daypart), DRIVE_THRU_PING_PROMPT);
   }
 
   public async handleRealtimeEvent(event: Record<string, unknown>, rt: FishRealtimeClient): Promise<void> {
@@ -322,12 +248,12 @@ export class GeminiVoiceBrain {
         }
         if ((overReply || this.heldAsides.pending) && HAS_WORDS.test(text)) {
           // Said over a reply: it can be the guest talking over the agent. Hold it until the reply
-          // ends, then Gemini gets it as the guest's words (behind words held before it, in order).
+          // ends, then the LLM gets it as the guest's words (behind words held before it, in order).
           this.heldAsides.hold(text);
           await this.emit("LLM->", { type: "llm.aside_held", turn_id: turnId, text });
           return;
         }
-        this.history.push({ role: "user", parts: [{ text: `[Guest spoke to passenger: ${text}]` }] });
+        this.history.push({ role: "user", text: `[Guest spoke to passenger: ${text}]` });
         if (
           (!this.active || this.active.wireStopped) &&
           this.recoverableCut &&
@@ -345,8 +271,8 @@ export class GeminiVoiceBrain {
       if (this.pendingHangup) this.dropHangup(this.pendingHangup, "caller_turn");
       // Asides held over a reply go right before the turn that takes them, with no request of their own.
       const held = this.heldAsides.take();
-      if (held) this.history.push({ role: "user", parts: [{ text: held }] });
-      this.history.push({ role: "user", parts: [{ text }] });
+      if (held) this.history.push({ role: "user", text: held });
+      this.history.push({ role: "user", text });
 
       if (approvedEager && this.active && this.active.eagerId === approvedEager && !this.active.cancelled) {
         if (this.active.stagedHistory.length > 0) {
@@ -379,13 +305,10 @@ export class GeminiVoiceBrain {
       this.stoppedReplies.delete(replyId);
 
       if (heard) {
-        this.history.push({ role: "model", parts: [{ text: heard }] });
+        this.history.push({ role: "assistant", text: heard });
       }
       if (unheard && (status === "interrupted" || status === "partial")) {
-        this.history.push({
-          role: "user",
-          parts: [{ text: `[Speaker note: guest interrupted before hearing: ${unheard}]` }],
-        });
+        this.history.push({ role: "user", text: `[Speaker note: guest interrupted before hearing: ${unheard}]` });
       }
 
       const matchingRun = this.active && this.active.replyId === replyId ? this.active : null;
@@ -516,7 +439,7 @@ export class GeminiVoiceBrain {
     });
   }
 
-  /** A reply of ours is in flight: the caller hears it or is about to, or Gemini is still writing it for a committed turn. */
+  /** A reply of ours is in flight: the caller hears it or is about to, or the LLM is still writing it for a committed turn. */
   private replyInFlight(): boolean {
     const run = this.active;
     const writing = run !== null && run.commitGate.isOpen && !run.cancelled && !run.wireStopped;
@@ -555,7 +478,7 @@ export class GeminiVoiceBrain {
 
   /**
    * The guest kept talking after the goodbye, and the answer to them replaces the reply the hangup waits
-   * on: the hangup is dropped so that answer is not cut. Gemini calls `end_call` again if the call should end.
+   * on: the hangup is dropped so that answer is not cut. The LLM calls `end_call` again if the call should end.
    */
   private dropHangup(hangup: { replyId: string; reason: string }, why: "caller_turn" | "replaced"): void {
     if (this.pendingHangup === hangup) this.pendingHangup = null;
@@ -578,19 +501,19 @@ export class GeminiVoiceBrain {
     this.scheduleHangup(rt, hangup.reason);
   }
 
-  /** The reply the held asides were said over has ended: Gemini gets them as the guest's words, after it. */
+  /** The reply the held asides were said over has ended: the LLM gets them as the guest's words, after it. */
   private releaseHeldAsides(text: string): void {
     const rt = this.rt;
     if (!rt?.isLive) return;
     if (this.hangupPending()) {
       // The call is ending: an answer would be cut off by the hangup. The words stay in the history.
-      this.history.push({ role: "user", parts: [{ text }] });
+      this.history.push({ role: "user", text });
       void this.emit("LLM->", { type: "llm.aside_unanswered", reason: "hangup", text });
       return;
     }
-    // Gemini answers the words, told by the speaker note what the guest did not hear: no cut is resumed on its own.
+    // The LLM answers the words, told by the speaker note what the guest did not hear: no cut is resumed on its own.
     this.recoverableCut = null;
-    this.history.push({ role: "user", parts: [{ text }] });
+    this.history.push({ role: "user", text });
     void this.emit("LLM->", { type: "llm.aside_released", text });
     this.cancelActive(rt, Boolean(this.active && !this.active.wireStopped));
     this.launchReply(rt, { callerText: null, turnId: "", eagerId: null });
@@ -601,6 +524,7 @@ export class GeminiVoiceBrain {
     if (!cur) return;
     cur.cancelled = true;
     cur.commitGate.open();
+    cur.abort.abort();
     if (this.recoverableCut?.sourceRun === cur) {
       this.recoverableCut.sourceRun = null;
     }
@@ -628,26 +552,30 @@ export class GeminiVoiceBrain {
       unsentTail: "",
       commitGate: gate,
       stagedHistory: [],
+      abort: new AbortController(),
     };
     this.active = run;
 
-    const workingContents: Content[] = [...this.history];
+    const workingMessages: ChatMessage[] = [...this.history];
     if (params.callerText !== null) {
       // Asides still held over a reply come before the words of the turn that will take them.
       const held = this.heldAsides.peek();
-      if (held) workingContents.push({ role: "user", parts: [{ text: held }] });
-      workingContents.push({ role: "user", parts: [{ text: params.callerText }] });
+      if (held) workingMessages.push({ role: "user", text: held });
+      workingMessages.push({ role: "user", text: params.callerText });
     }
 
-    void this.executeHops(rt, run, workingContents);
+    void this.executeHops(rt, run, workingMessages);
   }
 
   private async executeHops(
     rt: FishRealtimeClient,
     run: InFlightRun,
-    workingContents: Content[],
+    workingMessages: ChatMessage[],
   ): Promise<void> {
     let spokenAny = false;
+    // The provider of this run. A model changed meanwhile (`config.live`) applies from the next hop, as
+    // the provider reads it per request; a new provider (`call.start`) comes after this run is cancelled.
+    const llm = this.llm;
 
     const sendSpeech = (text: string, opts?: { flush?: boolean; last?: boolean }) => {
       if (run.cancelled || !rt.isLive) return;
@@ -662,7 +590,7 @@ export class GeminiVoiceBrain {
       }
       if (text) spokenAny = true;
       if (!text && !run.firstSent) {
-        // Gemini answered with nothing (words not meant for the agent, or a farewell said before
+        // The LLM answered with nothing (words not meant for the agent, or a farewell said before
         // `end_call`): no reply is started.
         if (opts?.last) {
           void this.emit("LLM->", { type: "llm.no_reply", reply_id: run.replyId });
@@ -684,102 +612,90 @@ export class GeminiVoiceBrain {
       if (run.commitGate.isOpen) this.liveReplies.add(run.replyId);
     };
 
-    try {
-      const { ai } = this.buildClient();
+    /** Into the history now if the turn is committed, else when `turn.committed` approves the eager. */
+    const keep = (message: ChatMessage) => {
+      workingMessages.push(message);
+      if (run.commitGate.isOpen) {
+        this.history.push(message);
+      } else {
+        run.stagedHistory.push(message);
+      }
+    };
 
+    try {
       for (let hop = 1; hop <= 3; hop++) {
         if (run.cancelled || !rt.isLive) return;
 
         const t0 = performance.now();
         let ttftMs: number | null = null;
-        let trafficType = "UNKNOWN";
-        const modelParts: Part[] = [];
-        const functionCallParts: Part[] = [];
+        let trafficType: string | undefined;
+        let answer: AssistantMessage | null = null;
         const hopText: string[] = [];
 
         await this.emit("LLM->", {
           type: "llm.request",
           reply_id: run.replyId,
           hop,
-          model: this.model,
-          tier: this.tier,
+          ...llm.describe(),
           mode: run.eagerId ? "eager" : "committed",
           for: run.eagerId ?? (run.turnId || null),
         });
 
-        const stream = await ai.models.generateContentStream({
-          model: this.model,
-          contents: workingContents,
-          config: {
-            systemInstruction: buildDriveThruPrompt(this.textRules, this.orderState.daypart),
-            tools: [getGeminiTools()],
-            temperature: 0.4,
-            maxOutputTokens: 700,
-            thinkingConfig: getThinkingConfig(this.model),
-          },
+        const stream = llm.stream({
+          system: buildDriveThruPrompt(this.textRules, this.orderState.daypart),
+          messages: workingMessages,
+          tools: DRIVE_THRU_TOOLS,
+          maxOutputTokens: 700,
+          signal: run.abort.signal,
         });
 
-        for await (const chunk of stream) {
+        for await (const event of stream) {
           if (run.cancelled || !rt.isLive) return;
-          if (chunk.usageMetadata?.trafficType) {
-            trafficType = String(chunk.usageMetadata.trafficType);
+          if (event.type === "done") {
+            answer = event.message;
+            trafficType = event.trafficType;
+            continue;
           }
-          const parts = chunk.candidates?.[0]?.content?.parts;
-          if (!parts) continue;
-
-          for (const part of parts) {
-            // Preserve raw Part objects intact (retains Gemini 3 `thoughtSignature`)
-            modelParts.push(part);
-            if (part.thought) continue;
-            if (part.functionCall) {
-              functionCallParts.push(part);
-            } else if (part.text) {
-              if (ttftMs === null) {
-                ttftMs = performance.now() - t0;
-                await this.emit("LLM->", {
-                  type: "llm.first_token",
-                  reply_id: run.replyId,
-                  hop,
-                  ttft_ms: Math.round(ttftMs * 10) / 10,
-                  preview: part.text.slice(0, 60),
-                });
-              }
-              hopText.push(part.text);
-              sendSpeech(part.text, { last: false });
-            }
+          if (ttftMs === null) {
+            ttftMs = performance.now() - t0;
+            await this.emit("LLM->", {
+              type: "llm.first_token",
+              reply_id: run.replyId,
+              hop,
+              ttft_ms: roundMs(ttftMs),
+              preview: event.text.slice(0, 60),
+            });
           }
+          hopText.push(event.text);
+          sendSpeech(event.text, { last: false });
         }
+        if (run.cancelled || !rt.isLive) return;
 
+        const toolCalls = answer?.toolCalls ?? [];
         const totalMs = performance.now() - t0;
         await this.emit("LLM->", {
           type: "llm.hop_done",
           reply_id: run.replyId,
           hop,
-          traffic_type: trafficType,
-          ttft_ms: Math.round((ttftMs ?? totalMs) * 10) / 10,
-          total_ms: Math.round(totalMs * 10) / 10,
-          tool_calls: functionCallParts.map((p) => p.functionCall?.name).filter(Boolean),
+          ...(trafficType ? { traffic_type: trafficType } : {}),
+          ttft_ms: roundMs(ttftMs ?? totalMs),
+          total_ms: roundMs(totalMs),
+          tool_calls: toolCalls.map((call) => call.name),
           text: hopText.join("").trim(),
         });
 
-        if (functionCallParts.length === 0) {
+        if (!answer || toolCalls.length === 0) {
           sendSpeech("", { last: true });
           return;
         }
 
-        const modelContent: Content = { role: "model", parts: modelParts };
-        workingContents.push(modelContent);
-        if (run.commitGate.isOpen) {
-          this.history.push(modelContent);
-        } else {
-          run.stagedHistory.push(modelContent);
-        }
+        // The answer with its tool calls goes into the history as the provider sent it (Gemini's raw parts).
+        keep(answer);
 
-        const responseParts: Part[] = [];
-        for (const fcPart of functionCallParts) {
-          const fc = fcPart.functionCall!;
-          const toolName = fc.name ?? "unknown";
-          const rawArgs = { ...(fc.args ?? {}) } as Record<string, unknown>;
+        const results: ToolResult[] = [];
+        for (const call of toolCalls) {
+          const toolName = call.name;
+          const rawArgs = { ...call.args };
           let sayLine = String(rawArgs.say ?? "").trim();
           delete rawArgs.say;
 
@@ -825,18 +741,10 @@ export class GeminiVoiceBrain {
             await this.onOrderUpdate(this.orderState.snapshot());
           }
 
-          responseParts.push({
-            functionResponse: { name: toolName, response: result },
-          });
+          results.push({ callId: call.id, name: toolName, response: result });
         }
 
-        const toolRespContent: Content = { role: "user", parts: responseParts };
-        workingContents.push(toolRespContent);
-        if (run.commitGate.isOpen) {
-          this.history.push(toolRespContent);
-        } else {
-          run.stagedHistory.push(toolRespContent);
-        }
+        keep({ role: "tool", results });
       }
 
       sendSpeech("", { last: true });
@@ -845,6 +753,7 @@ export class GeminiVoiceBrain {
         await this.emit("LLM->", {
           type: "llm.error",
           reply_id: run.replyId,
+          ...llm.describe(),
           error: err instanceof Error ? err.message : String(err),
         });
       }
