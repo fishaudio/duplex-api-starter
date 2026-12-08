@@ -7,7 +7,7 @@ import { AmbienceMixer, preloadAmbienceAsset } from "./ambience.ts";
 import { GEMINI_MODELS, GeminiVoiceBrain } from "./brain.ts";
 import { buildAuthHeader, loadAndValidateConfig } from "./config.ts";
 import { DriveThruOrderState, MENU_CATALOG } from "./driveThru.ts";
-import { FishRealtimeClient } from "./fishRealtime.ts";
+import { describeRealtimeFailure, FishRealtimeClient } from "./fishRealtime.ts";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -165,11 +165,10 @@ export async function createStarterServer(configOverridePath?: string): Promise<
       }
       sendJson({ kind: "event", channel, payload: sanitized });
 
-      if (channel === "WS" && payload.type === "ws.upgrade_refused") {
-        sendJson({
-          kind: "call_error",
-          error: `Fish Realtime refused WebSocket upgrade (HTTP ${payload.status}): ${payload.detail ?? ""}`,
-        });
+      // Refused upgrades (401 key, 402 credit, 403 scope, 429 busy) and a 4002 spend-limit close say what to fix.
+      const failure = channel === "WS" ? describeRealtimeFailure(payload) : null;
+      if (failure) {
+        sendJson({ kind: "call_error", error: failure });
       }
 
       if (channel === "S->" && rtClient) {

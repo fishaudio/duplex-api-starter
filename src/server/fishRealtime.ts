@@ -17,6 +17,7 @@ export const CLOSE_CODE_MEANINGS: Record<number, string> = {
   1002: "protocol_error",
   1009: "message_too_large (>128 KB)",
   1012: "server_restarting",
+  4002: "api_key_spend_limit_exceeded",
   4400: "invalid_message_or_session_start",
   4408: "idle_timeout",
   4409: "client_not_reading",
@@ -24,6 +25,40 @@ export const CLOSE_CODE_MEANINGS: Record<number, string> = {
   4429: "server_busy",
   4500: "internal_or_asr_degraded",
 };
+
+const API_KEYS_URL = "https://fish.audio/app/api-keys/";
+
+/**
+ * What the browser is told when Fish Audio refuses the WebSocket upgrade or ends the call for a reason
+ * the developer has to fix (key, credit, scope, spend limit); null for every other event.
+ */
+export function describeRealtimeFailure(payload: Record<string, unknown>): string | null {
+  if (payload.type === "ws.closed" && payload.close_code === 4002) {
+    return (
+      "Call ended: this Fish Audio API key reached its spend limit mid-session " +
+      `(close code 4002, api_key_spend_limit_exceeded). Raise or reset the key's spend limit at ${API_KEYS_URL} before reconnecting.`
+    );
+  }
+  if (payload.type !== "ws.upgrade_refused") return null;
+
+  const status = Number(payload.status ?? 0);
+  const detail = String(payload.detail ?? "").trim();
+  const said = detail ? ` Fish Audio said: ${detail}` : "";
+  switch (status) {
+    case 401:
+      return `Fish Audio rejected the API key (HTTP 401: missing or invalid). Check fish_realtime.token in config.toml, or create a key at ${API_KEYS_URL}.${said}`;
+    case 402:
+      return `Fish Audio refused the call (HTTP 402): the account is out of API credit, or this API key reached its spend limit. Add API credit to your Fish Audio account, or raise the key's spend limit at ${API_KEYS_URL}.${said}`;
+    case 403:
+      return `This Fish Audio API key lacks the realtime:write scope (HTTP 403). Add realtime:write to the scoped key, or create a key with it, at ${API_KEYS_URL}.${said}`;
+    case 429: {
+      const retryAfter = payload.retry_after ? ` Retry after ${String(payload.retry_after)} s.` : " Retry with backoff.";
+      return `Fish Audio is at your concurrency limit or server capacity (HTTP 429).${retryAfter}${said}`;
+    }
+    default:
+      return `Fish Realtime refused WebSocket upgrade (HTTP ${status}): ${detail}`;
+  }
+}
 
 export interface RealtimeConnectOptions {
   url: string;

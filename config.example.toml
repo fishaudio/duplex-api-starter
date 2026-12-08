@@ -8,13 +8,15 @@ port = 8080
 # Fish Audio Duplex API WebSocket endpoint (`/v1/duplex/converse`)
 endpoint = "wss://api.fish.audio/v1/duplex/converse"
 
-# Authentication scheme:
-#   - "bearer" -> sends `Authorization: Bearer <token>` (Fish Audio API Key)
-#   - "basic"  -> sends `Authorization: Basic base64(<username>:<password>)` (Gateway Basic Auth)
+# Your Fish Audio API key (https://fish.audio/app/api-keys/), sent as `Authorization: Bearer <token>`.
+# The account needs API credit, and a scoped key needs the `realtime:write` scope (Classic keys include it).
 auth_scheme = "bearer"
 token = ""
-username = ""
-password = ""
+
+# Optional, for internal gateway testing only: set `auth_scheme = "basic"` above and fill in these two
+# to send `Authorization: Basic base64(<username>:<password>)` instead of an API key.
+# username = ""
+# password = ""
 
 # Demo default: Clara. Pick a preset in the UI or use a custom Fish Voice Library ID.
 # An explicit empty string uses the service default instead of Clara.

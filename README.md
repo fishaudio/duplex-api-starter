@@ -9,9 +9,15 @@ The application uses **TypeScript**, with a **React** browser interface and a **
 You need:
 
 - Node.js 20 or later and npm.
-- A Fish Audio API key with API credit.
+- A Fish Audio API key with API credit. Create one on the [API keys page](https://fish.audio/app/api-keys/). A scoped key needs the **`realtime:write`** scope; Classic keys include it.
 - A Google Cloud project with Vertex AI access and a service account JSON file.
 - A browser with microphone access.
+
+The Duplex API costs **$1.00 per session hour**, billed per second from `session.started` until the call closes, including silence and paused listening. A session lasts at most 30 minutes, and connections that fail before `session.started` are not billed. Read more in the Fish Audio docs:
+
+- [Duplex API guide](https://docs.fish.audio/features/duplex-api)
+- [Duplex API reference (`/v1/duplex/converse`)](https://docs.fish.audio/api-reference/endpoint/websocket/duplex-api-converse)
+- [Pricing and rate limits](https://docs.fish.audio/developer-guide/models-pricing/pricing-and-rate-limits)
 
 Copy the configuration template:
 
@@ -38,6 +44,16 @@ npm start
 ```
 
 Then open [localhost:8080](http://localhost:8080).
+
+If Fish Audio refuses or ends the call, the app shows what to fix:
+
+| Error | Meaning |
+| --- | --- |
+| HTTP `401` | The API key is missing or invalid. |
+| HTTP `402` | The account is out of API credit, or the key reached its spend limit. |
+| HTTP `403` | The scoped API key lacks the `realtime:write` scope. |
+| HTTP `429` | Your concurrency limit or server capacity is reached. Retry with backoff. |
+| Close code `4002` | The key reached its spend limit during the call. Raise or reset the limit before reconnecting. |
 
 ## Voice selection
 
