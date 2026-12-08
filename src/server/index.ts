@@ -2,12 +2,22 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer, WebSocket } from "ws";
-import type { AuthScheme, MetaResponse } from "../shared/types.ts";
+import type {
+  AuthScheme,
+  LlmPingRequest,
+  LlmPingResult,
+  LlmProviderId,
+  MetaResponse,
+  ServerMessage,
+  VertexTier,
+} from "../shared/types.ts";
 import { AmbienceMixer, preloadAmbienceAsset } from "./ambience.ts";
-import { GEMINI_MODELS, GeminiVoiceBrain } from "./brain.ts";
-import { buildAuthHeader, loadAndValidateConfig } from "./config.ts";
+import { VoiceBrain } from "./brain.ts";
+import { buildAuthHeader, LLM_PROVIDER_ORDER, llmMissingFields, loadAndValidateConfig } from "./config.ts";
 import { DriveThruOrderState, MENU_CATALOG } from "./driveThru.ts";
 import { describeRealtimeFailure, FishRealtimeClient } from "./fishRealtime.ts";
+import { createLlmProvider } from "./llm/index.ts";
+import { buildDriveThruPrompt, DRIVE_THRU_PING_PROMPT } from "./prompts.ts";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -16,6 +26,51 @@ const MIME_TYPES: Record<string, string> = {
   ".json": "application/json; charset=utf-8",
   ".svg": "image/svg+xml",
 };
+
+/** Vite's dev server (`npm run dev`), which proxies `/api` and `/ws` here. */
+const DEV_ORIGINS = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
+
+/**
+ * Is this request from a page allowed to start calls billed to the configured keys? A page of any other
+ * site could otherwise open `/ws` or POST `/api/*` from a visitor's browser. Allowed: no `Origin` (curl,
+ * tests, server-to-server), the page this server serves (same host, or the host a reverse proxy puts in
+ * `X-Forwarded-Host`), and the Vite dev server. A cross-site page can set neither header on a WebSocket
+ * or on a POST without a CORS preflight, which this server never answers.
+ */
+export function originAllowed(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (DEV_ORIGINS.has(origin)) return true;
+  let host: string;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const forwardedHost = String(req.headers["x-forwarded-host"] ?? "").split(",")[0].trim();
+  return host === req.headers.host || (forwardedHost !== "" && host === forwardedHost);
+}
+
+function parseProvider(value: unknown): LlmProviderId | undefined {
+  return (LLM_PROVIDER_ORDER as unknown[]).includes(value) ? (value as LlmProviderId) : undefined;
+}
+
+function parseTier(value: unknown): VertexTier | undefined {
+  return value === "priority" || value === "normal" ? value : undefined;
+}
+
+/** The first non-empty model name of these (the new field, then its deprecated alias). */
+function parseModel(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    if (typeof value === "string" && value.trim()) return value.trim();
+  }
+  return undefined;
+}
+
+function sendJsonResponse(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
 
 function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
   return new Promise((resolve, reject) => {
@@ -42,45 +97,44 @@ export async function createStarterServer(configOverridePath?: string): Promise<
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
 
-    if (req.method === "GET" && url.pathname === "/api/meta") {
-      const { validation } = loadAndValidateConfig(configOverridePath);
-      const body: MetaResponse = {
-        models: GEMINI_MODELS,
-        menu: MENU_CATALOG,
-        configStatus: validation,
-      };
-      res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify(body));
+    if (req.method === "POST" && url.pathname.startsWith("/api/") && !originAllowed(req)) {
+      sendJsonResponse(res, 403, { ok: false, error: "Cross-site request refused" });
       return;
     }
 
-    if (req.method === "POST" && url.pathname === "/api/gemini-ping") {
+    if (req.method === "GET" && url.pathname === "/api/meta") {
+      const { validation } = loadAndValidateConfig(configOverridePath);
+      const body: MetaResponse = {
+        models: validation.llmProviders.find((p) => p.id === validation.llmProvider)?.models ?? [],
+        menu: MENU_CATALOG,
+        configStatus: validation,
+      };
+      sendJsonResponse(res, 200, body);
+      return;
+    }
+
+    // `/api/gemini-ping` is the name from before other providers: it pings the configured one the same way.
+    if (req.method === "POST" && (url.pathname === "/api/llm-ping" || url.pathname === "/api/gemini-ping")) {
       try {
-        const payload = await readJsonBody(req);
+        const payload = (await readJsonBody(req)) as LlmPingRequest;
         const { config, validation } = loadAndValidateConfig(configOverridePath);
-        if (!config.vertex_ai.credentials_path) {
-          res.writeHead(400, { "Content-Type": "application/json" });
-          res.end(
-            JSON.stringify({
-              ok: false,
-              error: `Missing vertex_ai.credentials_path in ${validation.configPath}`,
-            }),
-          );
+        const provider = parseProvider(payload.provider) ?? validation.llmProvider;
+        const missing = llmMissingFields(config, provider);
+        if (missing.length > 0) {
+          const body: LlmPingResult = { ok: false, provider, error: `Missing ${missing.join("; ")} in ${validation.configPath}` };
+          sendJsonResponse(res, 400, body);
           return;
         }
-        const brain = new GeminiVoiceBrain({
-          credentialsPath: config.vertex_ai.credentials_path,
-          location: config.vertex_ai.location,
-          model: String(payload.model ?? config.vertex_ai.default_model),
-          tier: payload.tier === "normal" ? "normal" : "priority",
-          orderState: new DriveThruOrderState(),
+        const llm = createLlmProvider(config, {
+          provider,
+          model: parseModel(payload.model),
+          tier: parseTier(payload.tier),
         });
-        const ping = await brain.pingModel();
-        res.writeHead(200, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify(ping));
+        const ping = await llm.ping(buildDriveThruPrompt(undefined, "regular"), DRIVE_THRU_PING_PROMPT);
+        sendJsonResponse(res, 200, ping);
       } catch (err) {
-        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8" });
-        res.end(JSON.stringify({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+        const body: LlmPingResult = { ok: false, error: err instanceof Error ? err.message : String(err) };
+        sendJsonResponse(res, 400, body);
       }
       return;
     }
@@ -110,6 +164,10 @@ export async function createStarterServer(configOverridePath?: string): Promise<
       socket.destroy();
       return;
     }
+    if (!originAllowed(req)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+      return;
+    }
     wss.handleUpgrade(req, socket, head, (ws) => {
       wss.emit("connection", ws, req);
     });
@@ -127,17 +185,14 @@ export async function createStarterServer(configOverridePath?: string): Promise<
     let rtClient: FishRealtimeClient | null = null;
     let showRawAudio = false;
 
-    const sendJson = (msg: Record<string, unknown>) => {
+    const sendJson = (msg: ServerMessage) => {
       if (browserWs.readyState === WebSocket.OPEN) {
         browserWs.send(JSON.stringify(msg));
       }
     };
 
-    const brain = new GeminiVoiceBrain({
-      credentialsPath: initialCfg.vertex_ai.credentials_path,
-      location: initialCfg.vertex_ai.location,
-      model: initialCfg.vertex_ai.default_model,
-      tier: initialCfg.vertex_ai.default_tier,
+    const brain = new VoiceBrain({
+      llm: createLlmProvider(initialCfg),
       orderState,
       onEvent: async (channel, payload) => {
         sendJson({ kind: "event", channel, payload });
@@ -213,7 +268,11 @@ export async function createStarterServer(configOverridePath?: string): Promise<
         // Close any previous upstream socket silently without telling browser `live: false`
         // (telling browser `live: false` here would tear down the AudioContext it just opened!)
         stopActiveCall(false);
-        const { config, validation } = loadAndValidateConfig(configOverridePath);
+        // The browser may pick any configured provider; config.toml's choice otherwise.
+        const { config, validation } = loadAndValidateConfig(configOverridePath, {
+          llmProvider: parseProvider(cmd.llm_provider),
+        });
+        const llmProvider = validation.llmProvider;
 
         // Allow optional runtime endpoint/auth overrides from UI; fall back to config.toml
         const endpoint = String(cmd.endpoint ?? "").trim() || config.fish_realtime.endpoint;
@@ -221,14 +280,25 @@ export async function createStarterServer(configOverridePath?: string): Promise<
           cmd.auth_scheme === "basic" || cmd.auth_scheme === "bearer"
             ? cmd.auth_scheme
             : config.fish_realtime.auth_scheme;
+        // The credentials in config.toml go only to the endpoint in config.toml: another endpoint typed in
+        // the browser must come with its own.
+        const configCredentials = endpoint === config.fish_realtime.endpoint;
         const authHeader = buildAuthHeader({
           authScheme,
-          token: String(cmd.token ?? "").trim() || config.fish_realtime.token,
-          username: String(cmd.username ?? "").trim() || config.fish_realtime.username,
-          password: String(cmd.password ?? "").trim() || config.fish_realtime.password,
+          token: String(cmd.token ?? "").trim() || (configCredentials ? config.fish_realtime.token : ""),
+          username: String(cmd.username ?? "").trim() || (configCredentials ? config.fish_realtime.username : ""),
+          password: String(cmd.password ?? "").trim() || (configCredentials ? config.fish_realtime.password : ""),
         });
+        if (!authHeader && !configCredentials) {
+          sendJson({
+            kind: "call_error",
+            error: `The credentials in config.toml are sent only to ${config.fish_realtime.endpoint}. Enter a token for ${endpoint} under Endpoint & Auth.`,
+          });
+          sendJson({ kind: "call_state", live: false });
+          return;
+        }
 
-        if (!authHeader || !config.vertex_ai.credentials_path || !fs.existsSync(config.vertex_ai.credentials_path)) {
+        if (!authHeader || llmMissingFields(config, llmProvider).length > 0) {
           sendJson({
             kind: "config_required",
             configStatus: validation,
@@ -237,10 +307,11 @@ export async function createStarterServer(configOverridePath?: string): Promise<
         }
 
         brain.resetCall();
-        brain.credentialsPath = config.vertex_ai.credentials_path;
-        brain.location = config.vertex_ai.location;
-        brain.model = String(cmd.gemini_model ?? config.vertex_ai.default_model);
-        brain.tier = cmd.gemini_tier === "normal" ? "normal" : "priority";
+        brain.llm = createLlmProvider(config, {
+          provider: llmProvider,
+          model: parseModel(cmd.llm_model, cmd.gemini_model),
+          tier: parseTier(cmd.vertex_tier ?? cmd.gemini_tier),
+        });
 
         const sampleRate = Number(cmd.sample_rate ?? 24000);
         ambience.setSampleRate(sampleRate);
@@ -279,8 +350,14 @@ export async function createStarterServer(configOverridePath?: string): Promise<
       } else if (ctype === "config.live") {
         if (cmd.ambience_enabled !== undefined) ambience.enabled = Boolean(cmd.ambience_enabled);
         if (cmd.ambience_db !== undefined) ambience.levelDb = Number(cmd.ambience_db);
-        if (cmd.gemini_model !== undefined) brain.model = String(cmd.gemini_model);
-        if (cmd.gemini_tier !== undefined) brain.tier = cmd.gemini_tier === "normal" ? "normal" : "priority";
+        // A model of another provider than the call's waits for the next `call.start`.
+        const provider = parseProvider(cmd.llm_provider);
+        if (!provider || provider === brain.llm.id) {
+          const model = parseModel(cmd.llm_model, cmd.gemini_model);
+          if (model) brain.llm.model = model;
+          const tier = parseTier(cmd.vertex_tier ?? cmd.gemini_tier);
+          if (tier && brain.llm.id === "vertex_ai") brain.llm.tier = tier;
+        }
         if (cmd.raw_audio !== undefined) showRawAudio = Boolean(cmd.raw_audio);
       } else if (ctype === "listen.pause" && rtClient) {
         rtClient.setPaused(Boolean(cmd.paused));

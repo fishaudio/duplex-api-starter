@@ -4,11 +4,12 @@ import path from "node:path";
 import { describe, expect, it } from "vitest";
 import WebSocket from "ws";
 import { AmbienceMixer, preloadAmbienceAsset } from "../src/server/ambience.ts";
-import { GeminiVoiceBrain } from "../src/server/brain.ts";
+import { VoiceBrain } from "../src/server/brain.ts";
 import { loadAndValidateConfig } from "../src/server/config.ts";
 import { DriveThruOrderState } from "../src/server/driveThru.ts";
 import type { FishRealtimeClient } from "../src/server/fishRealtime.ts";
 import { createStarterServer } from "../src/server/index.ts";
+import { createLlmProvider, GeminiProvider } from "../src/server/llm/index.ts";
 
 describe("Full-Stack TypeScript Realtime Agent Starter", () => {
   it("flags missing fields cleanly when config.toml is absent or incomplete", () => {
@@ -98,8 +99,9 @@ describe("Full-Stack TypeScript Realtime Agent Starter", () => {
       },
     } as unknown as FishRealtimeClient;
 
-    const brain = new GeminiVoiceBrain({
-      credentialsPath: "",
+    // No LLM request is made here: the cut is resent as it was.
+    const brain = new VoiceBrain({
+      llm: new GeminiProvider({ id: "vertex_ai", credentialsPath: "", location: "global", model: "gemini-3.8-flash", tier: "priority" }),
       orderState: new DriveThruOrderState(),
       onHangupRequested: (reason) => {
         hangups.push(reason);
@@ -205,10 +207,8 @@ describe("Full-Stack TypeScript Realtime Agent Starter", () => {
       const events: Array<Record<string, unknown>> = [];
       const orderState = new DriveThruOrderState();
 
-      const brain = new GeminiVoiceBrain({
-        credentialsPath: config.vertex_ai.credentials_path,
-        model: "gemini-3.8-flash",
-        tier: "priority",
+      const brain = new VoiceBrain({
+        llm: createLlmProvider(config),
         orderState,
         onEvent: (_ch, payload) => {
           events.push(payload);
@@ -283,15 +283,16 @@ describe("Full-Stack TypeScript Realtime Agent Starter", () => {
       const port = (srv.address() as AddressInfo).port;
 
       try {
-        // Verify /api/gemini-ping Priority tier with default gemini-3.8-flash
-        const pingResp = await fetch(`http://127.0.0.1:${port}/api/gemini-ping`, {
+        // Verify /api/llm-ping with the configured provider (Vertex AI on the Priority tier)
+        const pingResp = await fetch(`http://127.0.0.1:${port}/api/llm-ping`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ model: "gemini-3.8-flash", tier: "priority" }),
+          body: JSON.stringify({ tier: "priority" }),
         });
         const pingJson = (await pingResp.json()) as Record<string, unknown>;
         expect(pingJson.ok).toBe(true);
-        expect(pingJson.traffic_type).toBe("ON_DEMAND_PRIORITY");
+        expect(pingJson.provider).toBe(validation.llmProvider);
+        if (validation.llmProvider === "vertex_ai") expect(pingJson.traffic_type).toBe("ON_DEMAND_PRIORITY");
 
         // Open browser /ws -> start real call -> verify session.started + welcome reply.started + mixed audio!
         const bws = new WebSocket(`ws://127.0.0.1:${port}/ws`);

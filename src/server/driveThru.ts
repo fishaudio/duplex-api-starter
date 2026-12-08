@@ -1,12 +1,12 @@
 /**
- * Fictional Diner Drive-Thru Menu, Order POS State Machine, and Gemini Tool Definitions.
+ * Fictional Diner Drive-Thru Menu, Order POS State Machine, and LLM Tool Definitions.
  *
  * To adapt this starter to your own business (hotel desk, clinic booking, retail CRM),
  * swap this single file and update `src/server/prompts.ts`.
  */
 
-import { Type, type FunctionDeclaration, type Schema, type Tool } from "@google/genai";
 import type { MenuItem, OrderLine, OrderSnapshot } from "../shared/types.ts";
+import type { JsonSchema, ToolSpec } from "./llm/types.ts";
 
 const TAX_RATE = 0.0825;
 
@@ -43,108 +43,109 @@ export const MENU_CATALOG: MenuItem[] = [
   { id: "orange_juice", name: "Orange Juice", category: "Drinks", daypart: "all", price: 2.89 },
 ];
 
-const SAY_SCHEMA: Schema = {
-  type: Type.STRING,
+const SAY_SCHEMA: JsonSchema = {
+  type: "string",
   description:
     "Optional short natural phrase (3 to 7 words) spoken immediately while this tool executes so the guest is not left in silence, e.g. 'Got it, adding that now.' Leave empty if you already spoke.",
 };
 
-export function getGeminiTools(): Tool {
-  const declarations: FunctionDeclaration[] = [
-    {
-      name: "add_item",
-      description: "Add an item to the guest's order.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          item: { type: Type.STRING, description: "Menu item name, e.g. 'Burger', '10 Piece Chicken Nuggets', 'Cola'" },
-          qty: { type: Type.INTEGER, description: "Quantity (default 1)" },
-          size: { type: Type.STRING, description: "small, medium, or large" },
-          meal: { type: Type.BOOLEAN, description: "True to make it a combo meal with side and drink" },
-          drink: { type: Type.STRING, description: "Drink choice when meal=true, e.g. 'Cola', 'Lemon-Lime Soda'" },
-          modifiers: {
-            type: Type.ARRAY,
-            items: { type: Type.STRING },
-            description: "Customizations such as 'no pickles', 'extra cheese', 'no ice'",
-          },
-          say: SAY_SCHEMA,
+/**
+ * The agent's tools, as JSON Schema: each LLM provider turns them into its own function declarations.
+ * Tools that change the order must not be in `READ_ONLY_TOOLS`: they wait for `turn.committed`.
+ */
+export const DRIVE_THRU_TOOLS: ToolSpec[] = [
+  {
+    name: "add_item",
+    description: "Add an item to the guest's order.",
+    parameters: {
+      type: "object",
+      properties: {
+        item: { type: "string", description: "Menu item name, e.g. 'Burger', '10 Piece Chicken Nuggets', 'Cola'" },
+        qty: { type: "integer", description: "Quantity (default 1)" },
+        size: { type: "string", description: "small, medium, or large" },
+        meal: { type: "boolean", description: "True to make it a combo meal with side and drink" },
+        drink: { type: "string", description: "Drink choice when meal=true, e.g. 'Cola', 'Lemon-Lime Soda'" },
+        modifiers: {
+          type: "array",
+          items: { type: "string" },
+          description: "Customizations such as 'no pickles', 'extra cheese', 'no ice'",
         },
-        required: ["item"],
+        say: SAY_SCHEMA,
+      },
+      required: ["item"],
+    },
+  },
+  {
+    name: "update_item",
+    description: "Update an existing order line by 1-based line number.",
+    parameters: {
+      type: "object",
+      properties: {
+        line: { type: "integer", description: "1-based line number on the order board" },
+        qty: { type: "integer" },
+        size: { type: "string" },
+        meal: { type: "boolean" },
+        drink: { type: "string" },
+        modifiers: { type: "array", items: { type: "string" } },
+        say: SAY_SCHEMA,
+      },
+      required: ["line"],
+    },
+  },
+  {
+    name: "remove_item",
+    description: "Remove a line from the guest's order.",
+    parameters: {
+      type: "object",
+      properties: {
+        line: { type: "integer", description: "1-based line number to remove" },
+        say: SAY_SCHEMA,
+      },
+      required: ["line"],
+    },
+  },
+  {
+    name: "get_order",
+    description: "Retrieve all current order lines, subtotal, tax, and total before reading back.",
+    parameters: { type: "object", properties: { say: SAY_SCHEMA } },
+  },
+  {
+    name: "lookup_menu",
+    description: "Search available menu items and prices for the active daypart.",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string", description: "Category or keyword to search, or empty for all" },
+        say: SAY_SCHEMA,
       },
     },
-    {
-      name: "update_item",
-      description: "Update an existing order line by 1-based line number.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          line: { type: Type.INTEGER, description: "1-based line number on the order board" },
-          qty: { type: Type.INTEGER },
-          size: { type: Type.STRING },
-          meal: { type: Type.BOOLEAN },
-          drink: { type: Type.STRING },
-          modifiers: { type: Type.ARRAY, items: { type: Type.STRING } },
-          say: SAY_SCHEMA,
+  },
+  {
+    name: "confirm_order",
+    description: "Finalize and confirm the order once the guest approves the read-back.",
+    parameters: { type: "object", properties: { say: SAY_SCHEMA } },
+  },
+  {
+    name: "cancel_order",
+    description: "Clear all items from the order if the guest cancels.",
+    parameters: { type: "object", properties: { say: SAY_SCHEMA } },
+  },
+  {
+    name: "end_call",
+    description:
+      "Hang up and end the call AFTER confirming the final order and saying goodbye, or when the guest says goodbye / asks to end the call.",
+    parameters: {
+      type: "object",
+      properties: {
+        reason: {
+          type: "string",
+          description: "Why the call is ending, e.g. 'order_confirmed' or 'guest_goodbye'",
         },
-        required: ["line"],
+        say: SAY_SCHEMA,
       },
     },
-    {
-      name: "remove_item",
-      description: "Remove a line from the guest's order.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          line: { type: Type.INTEGER, description: "1-based line number to remove" },
-          say: SAY_SCHEMA,
-        },
-        required: ["line"],
-      },
-    },
-    {
-      name: "get_order",
-      description: "Retrieve all current order lines, subtotal, tax, and total before reading back.",
-      parameters: { type: Type.OBJECT, properties: { say: SAY_SCHEMA } },
-    },
-    {
-      name: "lookup_menu",
-      description: "Search available menu items and prices for the active daypart.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          query: { type: Type.STRING, description: "Category or keyword to search, or empty for all" },
-          say: SAY_SCHEMA,
-        },
-      },
-    },
-    {
-      name: "confirm_order",
-      description: "Finalize and confirm the order once the guest approves the read-back.",
-      parameters: { type: Type.OBJECT, properties: { say: SAY_SCHEMA } },
-    },
-    {
-      name: "cancel_order",
-      description: "Clear all items from the order if the guest cancels.",
-      parameters: { type: Type.OBJECT, properties: { say: SAY_SCHEMA } },
-    },
-    {
-      name: "end_call",
-      description:
-        "Hang up and end the call AFTER confirming the final order and saying goodbye, or when the guest says goodbye / asks to end the call.",
-      parameters: {
-        type: Type.OBJECT,
-        properties: {
-          reason: {
-            type: Type.STRING,
-            description: "Why the call is ending, e.g. 'order_confirmed' or 'guest_goodbye'",
-          },
-          say: SAY_SCHEMA,
-        },
-      },
-    },
-  ];
-  return { functionDeclarations: declarations };
-}
+  },
+];
 
 function matchMenuItem(query: string): MenuItem | undefined {
   const q = query.trim().toLowerCase();

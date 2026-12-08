@@ -1,11 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type {
   AuthScheme,
+  ClientCommand,
   ConfigValidation,
-  GeminiPingResult,
   InspectorEvent,
+  LlmPingResult,
+  LlmProviderId,
   MetaResponse,
   OrderSnapshot,
+  ServerMessage,
+  VertexTier,
 } from "../shared/types";
 import { useAudioRig } from "./useAudioRig";
 import { VoicePicker } from "./VoicePicker";
@@ -35,8 +39,9 @@ export function App() {
   const [showEndpointDrawer, setShowEndpointDrawer] = useState<boolean>(false);
 
   const [referenceId, setReferenceId] = useState<string>(DEFAULT_VOICE_REFERENCE_ID);
-  const [geminiModel, setGeminiModel] = useState<string>("gemini-3.8-flash");
-  const [geminiTier, setGeminiTier] = useState<"priority" | "normal">("priority");
+  const [llmProvider, setLlmProvider] = useState<LlmProviderId>("gemini");
+  const [llmModel, setLlmModel] = useState<string>("");
+  const [vertexTier, setVertexTier] = useState<VertexTier>("priority");
   const [sampleRate, setSampleRate] = useState<number>(24000);
 
   // Optional runtime Endpoint & Auth override fields (defaulting from config.toml)
@@ -57,7 +62,7 @@ export function App() {
   const [order, setOrder] = useState<OrderSnapshot | null>(null);
   const [events, setEvents] = useState<InspectorEvent[]>([]);
   const [filter, setFilter] = useState<FilterTab>("all");
-  const [pingResult, setPingResult] = useState<GeminiPingResult | null>(null);
+  const [pingResult, setPingResult] = useState<LlmPingResult | null>(null);
   const [pingLoading, setPingLoading] = useState<boolean>(false);
 
   const wsRef = useRef<WebSocket | null>(null);
@@ -72,8 +77,9 @@ export function App() {
     setMeta(data);
     setConfigStatus(data.configStatus);
     setReferenceId(data.configStatus.defaultReferenceId || "");
-    setGeminiModel(data.configStatus.defaultModel || "gemini-3.8-flash");
-    setGeminiTier(data.configStatus.defaultTier || "priority");
+    setLlmProvider(data.configStatus.llmProvider);
+    setLlmModel(data.configStatus.defaultModel);
+    setVertexTier(data.configStatus.defaultTier || "priority");
     setAmbienceEnabled(data.configStatus.ambienceEnabled);
     setAmbienceLevelSafe(data.configStatus.ambienceLevelDb);
     setEndpointOverride(data.configStatus.endpoint);
@@ -98,30 +104,29 @@ export function App() {
         rig.enqueueSpeakerPcm(ev.data);
         return;
       }
-      const msg = JSON.parse(ev.data as string) as Record<string, unknown>;
+      const msg = JSON.parse(ev.data as string) as ServerMessage;
       if (msg.kind === "order") {
-        setOrder(msg.order as OrderSnapshot);
+        setOrder(msg.order);
       } else if (msg.kind === "call_state") {
-        const isLive = Boolean(msg.live);
+        const isLive = msg.live;
         setCallLive(isLive);
         if (!isLive) {
           setPaused(false);
           void rig.stopRig();
         }
       } else if (msg.kind === "session_ready") {
-        setSessionId(String(msg.session_id ?? ""));
-        if (typeof msg.output_sample_rate === "number" && msg.output_sample_rate > 0) {
+        setSessionId(msg.session_id);
+        if (msg.output_sample_rate > 0) {
           rig.setServerOutputRate(msg.output_sample_rate);
         }
       } else if (msg.kind === "call_error") {
-        setCallError(String(msg.error ?? "Call failed"));
+        setCallError(msg.error || "Call failed");
       } else if (msg.kind === "config_required") {
-        const status = msg.configStatus as ConfigValidation;
-        setConfigStatus(status);
+        setConfigStatus(msg.configStatus);
         setShowConfigModal(true);
         void rig.stopRig();
       } else if (msg.kind === "event") {
-        const payload = msg.payload as Record<string, unknown>;
+        const payload = msg.payload;
         const etype = String(payload.type ?? "unknown");
         if (etype === "reply.interrupted" && payload.final === false) {
           rig.flushSpeaker();
@@ -153,7 +158,7 @@ export function App() {
     logEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [events.length, filter]);
 
-  const sendWsJson = (payload: Record<string, unknown>) => {
+  const sendWsJson = (payload: ClientCommand) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
     }
@@ -164,11 +169,19 @@ export function App() {
       type: "config.live",
       ambience_enabled: ambienceEnabled,
       ambience_db: ambienceDb,
-      gemini_model: geminiModel,
-      gemini_tier: geminiTier,
+      llm_provider: llmProvider,
+      ...(llmModel ? { llm_model: llmModel } : {}),
+      vertex_tier: vertexTier,
       raw_audio: rawAudio,
     });
-  }, [ambienceEnabled, ambienceDb, geminiModel, geminiTier, rawAudio]);
+  }, [ambienceEnabled, ambienceDb, llmProvider, llmModel, vertexTier, rawAudio]);
+
+  const llmProviders = configStatus?.llmProviders ?? [];
+  const llmModels = llmProviders.find((p) => p.id === llmProvider)?.models ?? meta?.models ?? [];
+  const pickLlmProvider = (id: LlmProviderId) => {
+    setLlmProvider(id);
+    setLlmModel(llmProviders.find((p) => p.id === id)?.defaultModel ?? "");
+  };
 
   const handleToggleCall = async () => {
     if (callLive) {
@@ -202,8 +215,9 @@ export function App() {
     sendWsJson({
       type: "call.start",
       reference_id: referenceId,
-      gemini_model: geminiModel,
-      gemini_tier: geminiTier,
+      llm_provider: llmProvider,
+      ...(llmModel ? { llm_model: llmModel } : {}),
+      vertex_tier: vertexTier,
       sample_rate: sampleRate,
       endpoint: endpointOverride,
       auth_scheme: authScheme,
@@ -222,15 +236,15 @@ export function App() {
     sendWsJson({ type: "listen.pause", paused: next });
   };
 
-  const handleTestGemini = async () => {
+  const handleTestLlm = async () => {
     setPingLoading(true);
     try {
-      const resp = await fetch("/api/gemini-ping", {
+      const resp = await fetch("/api/llm-ping", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: geminiModel, tier: geminiTier }),
+        body: JSON.stringify({ provider: llmProvider, model: llmModel || undefined, tier: vertexTier }),
       });
-      const data = (await resp.json()) as GeminiPingResult;
+      const data = (await resp.json()) as LlmPingResult;
       setPingResult(data);
     } catch (err) {
       setPingResult({ ok: false, error: String(err) });
@@ -297,10 +311,18 @@ token = "your_fish_api_key"
 # username = ""            # used when auth_scheme = "basic"
 # password = ""
 
-[vertex_ai]
-credentials_path = "/path/to/vertex-service-account.json"
-location = "global"
-default_tier = "priority"`}</pre>
+# One LLM: a Gemini API key (or GEMINI_API_KEY) ...
+[gemini]
+api_key = "your_google_ai_studio_key"
+
+# ... or OpenAI / an OpenAI-compatible server (or OPENAI_API_KEY) ...
+# [openai]
+# api_key = "your_openai_key"
+# base_url = "https://api.openai.com/v1"
+
+# ... or Vertex AI.
+# [vertex_ai]
+# credentials_path = "/path/to/vertex-service-account.json"`}</pre>
 
             <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
               <button className="btn" onClick={() => setShowConfigModal(false)}>
@@ -353,9 +375,24 @@ default_tier = "priority"`}</pre>
           <VoicePicker value={referenceId} onChange={setReferenceId} disabled={callLive} />
 
           <div className="field">
-            <label>Gemini Model</label>
-            <select value={geminiModel} onChange={(e) => setGeminiModel(e.target.value)}>
-              {(meta?.models ?? []).map((m) => (
+            <label>LLM</label>
+            <select
+              value={llmProvider}
+              onChange={(e) => pickLlmProvider(e.target.value as LlmProviderId)}
+              disabled={callLive}
+            >
+              {llmProviders.map((p) => (
+                <option key={p.id} value={p.id} disabled={!p.configured}>
+                  {p.configured ? p.label : `${p.label} (not configured)`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="field">
+            <label>Model</label>
+            <select value={llmModel} onChange={(e) => setLlmModel(e.target.value)}>
+              {llmModels.map((m) => (
                 <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
@@ -363,16 +400,15 @@ default_tier = "priority"`}</pre>
             </select>
           </div>
 
-          <div className="field">
-            <label>Vertex AI Tier</label>
-            <select
-              value={geminiTier}
-              onChange={(e) => setGeminiTier(e.target.value as "priority" | "normal")}
-            >
-              <option value="priority">Priority (ON_DEMAND_PRIORITY)</option>
-              <option value="normal">Normal (ON_DEMAND)</option>
-            </select>
-          </div>
+          {llmProvider === "vertex_ai" && (
+            <div className="field">
+              <label>Vertex AI Tier</label>
+              <select value={vertexTier} onChange={(e) => setVertexTier(e.target.value as VertexTier)}>
+                <option value="priority">Priority (ON_DEMAND_PRIORITY)</option>
+                <option value="normal">Normal (ON_DEMAND)</option>
+              </select>
+            </div>
+          )}
 
           <div className="field">
             <label>Sample Rate</label>
@@ -410,8 +446,8 @@ default_tier = "priority"`}</pre>
             Test Mic &amp; Spk
           </button>
 
-          <button className="btn btn-gemini" onClick={() => void handleTestGemini()} disabled={pingLoading}>
-            {pingLoading ? "Testing..." : "Test Gemini Tier"}
+          <button className="btn btn-gemini" onClick={() => void handleTestLlm()} disabled={pingLoading}>
+            {pingLoading ? "Testing..." : "Test LLM"}
           </button>
 
           <button className="btn" onClick={() => setShowEndpointDrawer((v) => !v)} disabled={callLive}>
@@ -536,13 +572,18 @@ default_tier = "priority"`}</pre>
         <div className="ping-banner">
           {pingResult.ok ? (
             <span>
-              <strong>Gemini Verified:</strong> {pingResult.model} | Tier Header:{" "}
-              <code>{pingResult.tier}</code> → Response TrafficType:{" "}
-              <strong style={{ color: "var(--gold)" }}>{pingResult.traffic_type}</strong> | TTFT:{" "}
-              <strong>{pingResult.ttft_ms} ms</strong> | Sample: &ldquo;{pingResult.sample_reply}&rdquo;
+              <strong>LLM Verified:</strong> {pingResult.provider} / {pingResult.model}
+              {pingResult.tier && (
+                <>
+                  {" "}
+                  | Tier Header: <code>{pingResult.tier}</code> → Response TrafficType:{" "}
+                  <strong style={{ color: "var(--gold)" }}>{pingResult.traffic_type}</strong>
+                </>
+              )}{" "}
+              | TTFT: <strong>{pingResult.ttft_ms} ms</strong> | Sample: &ldquo;{pingResult.sample_reply}&rdquo;
             </span>
           ) : (
-            <span style={{ color: "#fca5a5" }}>Gemini Error: {pingResult.error}</span>
+            <span style={{ color: "#fca5a5" }}>LLM Error: {pingResult.error}</span>
           )}
           <button className="tab-btn" onClick={() => setPingResult(null)}>
             Dismiss
@@ -685,8 +726,8 @@ default_tier = "priority"`}</pre>
             {filteredEvents.length === 0 ? (
               <div style={{ color: "var(--muted)", padding: 24, textAlign: "center" }}>
                 All Fish Realtime frames (<code>session.*</code>, <code>turn.eager</code>,{" "}
-                <code>turn.committed</code>, <code>reply.*</code>), Vertex AI Gemini hops (
-                <code>ON_DEMAND_PRIORITY</code>), and Drive-Thru tool calls will stream here live.
+                <code>turn.committed</code>, <code>reply.*</code>), LLM hops, and Drive-Thru tool calls
+                will stream here live.
               </div>
             ) : (
               filteredEvents.map((ev) => {

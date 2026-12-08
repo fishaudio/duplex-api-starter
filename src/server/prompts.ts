@@ -1,5 +1,9 @@
 import type { TextRules } from "../shared/types.ts";
 
+/** What `/api/llm-ping` asks the LLM, to time a short answer. */
+export const DRIVE_THRU_PING_PROMPT =
+  "Greet a guest pulling up to a neighborhood diner drive-thru speaker in one short sentence.";
+
 export function buildDriveThruPrompt(
   textRules: TextRules | undefined,
   daypart: "regular" | "breakfast" = "regular",
