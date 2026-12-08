@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type {
   AuthScheme,
   ClientCommand,
@@ -11,88 +11,207 @@ import type {
   ServerMessage,
   VertexTier,
 } from "../shared/types";
+import { DEFAULT_VOICE_REFERENCE_ID, VOICE_PRESETS } from "../shared/voices";
+import { CallBand } from "./components/CallBand";
+import type { CallPhase, VoiceMode } from "./components/CallBand";
+import { CallNotice } from "./components/CallNotice";
+import type { CallFailure } from "./components/CallNotice";
+import { EventsPanel } from "./components/EventsPanel";
+import { OrderPanel } from "./components/OrderPanel";
+import { SettingsAside } from "./components/SettingsAside";
+import { SetupModal } from "./components/SetupModal";
+import { TopBar } from "./components/TopBar";
 import { useAudioRig } from "./useAudioRig";
-import { VoicePicker } from "./VoicePicker";
-import { DEFAULT_VOICE_REFERENCE_ID } from "../shared/voices";
+import { useTheme } from "./useTheme";
 
-type FilterTab = "all" | "turns" | "replies" | "llm" | "tools" | "transcript";
+type MobileTab = "order" | "menu" | "events" | "settings";
 
-function dbToPercent(db: number): number {
-  return Math.max(0, Math.min(100, ((db + 65) / 65) * 100));
+const MOBILE_TABS: Array<{ value: MobileTab; label: string }> = [
+  { value: "order", label: "Order" },
+  { value: "menu", label: "Menu" },
+  { value: "events", label: "Events" },
+  { value: "settings", label: "Settings" },
+];
+
+/** The inspector keeps the newest events only. */
+const MAX_EVENTS = 1500;
+
+function timestamp(): string {
+  const now = new Date();
+  return `${now.toTimeString().slice(0, 8)}.${String(now.getMilliseconds()).padStart(3, "0")}`;
 }
 
-function classifyEventRow(type: string): string {
-  if (type.includes("interrupted") || type.includes("error") || type.includes("refused")) {
-    return "ev-row ev-interrupt";
+/** Why the microphone could not open, in the user's terms, and the short label for the device row. */
+function describeMicError(err: unknown): { message: string; short: string } {
+  if (!window.isSecureContext) {
+    return {
+      message: "The browser allows the microphone only over HTTPS or on localhost. Open this page that way, then try again.",
+      short: "Needs HTTPS",
+    };
   }
-  if (type.startsWith("turn.")) return "ev-row ev-turn";
-  if (type.startsWith("reply.") || type === "agent.speech") return "ev-row ev-reply";
-  if (type.startsWith("llm.")) return "ev-row ev-llm";
-  if (type.startsWith("tool.")) return "ev-row ev-tool";
-  return "ev-row";
+  const name = err instanceof DOMException ? err.name : "";
+  if (name === "NotAllowedError" || name === "SecurityError") {
+    return {
+      message: "The browser blocked the microphone. Allow it for this page (the icon in the address bar), then try again.",
+      short: "Blocked",
+    };
+  }
+  if (name === "NotFoundError" || name === "OverconstrainedError") {
+    return { message: "No microphone was found. Connect one or pick another, then try again.", short: "Not found" };
+  }
+  return { message: `The microphone could not open: ${String(err)}`, short: "Unavailable" };
 }
 
 export function App() {
-  const [meta, setMeta] = useState<MetaResponse | null>(null);
-  const [configStatus, setConfigStatus] = useState<ConfigValidation | null>(null);
-  const [showConfigModal, setShowConfigModal] = useState<boolean>(false);
-  const [showEndpointDrawer, setShowEndpointDrawer] = useState<boolean>(false);
-
-  const [referenceId, setReferenceId] = useState<string>(DEFAULT_VOICE_REFERENCE_ID);
-  const [llmProvider, setLlmProvider] = useState<LlmProviderId>("gemini");
-  const [llmModel, setLlmModel] = useState<string>("");
-  const [vertexTier, setVertexTier] = useState<VertexTier>("priority");
-  const [sampleRate, setSampleRate] = useState<number>(24000);
-
-  // Optional runtime Endpoint & Auth override fields (defaulting from config.toml)
-  const [endpointOverride, setEndpointOverride] = useState<string>("");
-  const [authScheme, setAuthScheme] = useState<AuthScheme>("bearer");
-  const [bearerToken, setBearerToken] = useState<string>("");
-  const [basicUser, setBasicUser] = useState<string>("");
-  const [basicPass, setBasicPass] = useState<string>("");
-
-  const [ambienceEnabled, setAmbienceEnabled] = useState<boolean>(true);
-  const [ambienceDb, setAmbienceDb] = useState<number>(0);
-  const [rawAudio, setRawAudio] = useState<boolean>(false);
-
-  const [callLive, setCallLive] = useState<boolean>(false);
-  const [paused, setPaused] = useState<boolean>(false);
-  const [sessionId, setSessionId] = useState<string>("");
-  const [callError, setCallError] = useState<string | null>(null);
-  const [order, setOrder] = useState<OrderSnapshot | null>(null);
-  const [events, setEvents] = useState<InspectorEvent[]>([]);
-  const [filter, setFilter] = useState<FilterTab>("all");
-  const [pingResult, setPingResult] = useState<LlmPingResult | null>(null);
-  const [pingLoading, setPingLoading] = useState<boolean>(false);
-
-  const wsRef = useRef<WebSocket | null>(null);
-  const nextEventId = useRef<number>(1);
-  const logEndRef = useRef<HTMLDivElement | null>(null);
-
+  const { theme, toggle: toggleTheme } = useTheme();
   const rig = useAudioRig();
 
-  const fetchMeta = useCallback(async () => {
-    const r = await fetch("/api/meta");
-    const data = (await r.json()) as MetaResponse;
+  const [meta, setMeta] = useState<MetaResponse | null>(null);
+  const [configStatus, setConfigStatus] = useState<ConfigValidation | null>(null);
+  const [showSetup, setShowSetup] = useState(false);
+  const [checkingConfig, setCheckingConfig] = useState(false);
+
+  // What the next call uses. Each starts from config.toml.
+  const [referenceId, setReferenceId] = useState<string>(DEFAULT_VOICE_REFERENCE_ID);
+  const [llmProvider, setLlmProvider] = useState<LlmProviderId>("gemini");
+  const [llmModel, setLlmModel] = useState("");
+  const [vertexTier, setVertexTier] = useState<VertexTier>("priority");
+  const [sampleRate, setSampleRate] = useState(24000);
+  const [endpoint, setEndpoint] = useState("");
+  const [authScheme, setAuthScheme] = useState<AuthScheme>("bearer");
+  const [token, setToken] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [connectionOpen, setConnectionOpen] = useState(false);
+  const [ambienceEnabled, setAmbienceEnabled] = useState(true);
+  const [ambienceDb, setAmbienceDb] = useState(0);
+  const [rawAudio, setRawAudio] = useState(false);
+
+  // The call.
+  const [starting, setStarting] = useState(false);
+  const [callLive, setCallLive] = useState(false);
+  const [sessionId, setSessionId] = useState("");
+  const [sessionStartedAt, setSessionStartedAt] = useState<number | null>(null);
+  const [endedAfter, setEndedAfter] = useState<number | null>(null);
+  const [paused, setPaused] = useState(false);
+  const [agentSpeaking, setAgentSpeaking] = useState(false);
+  const [thinking, setThinking] = useState(false);
+  const [failure, setFailure] = useState<CallFailure | null>(null);
+  const [micProblem, setMicProblem] = useState<string | null>(null);
+  const [order, setOrder] = useState<OrderSnapshot | null>(null);
+  const [events, setEvents] = useState<InspectorEvent[]>([]);
+
+  const [ping, setPing] = useState<LlmPingResult | null>(null);
+  const [pinging, setPinging] = useState(false);
+  const [testingAudio, setTestingAudio] = useState(false);
+  const [mobileTab, setMobileTab] = useState<MobileTab>("order");
+
+  const wsRef = useRef<WebSocket | null>(null);
+  const nextEventId = useRef(1);
+  const pendingEvents = useRef<InspectorEvent[]>([]);
+  const flushFrame = useRef<number | null>(null);
+  const sessionStart = useRef<number | null>(null);
+  const liveReplies = useRef(new Set<string>());
+  const providerRef = useRef(llmProvider);
+  providerRef.current = llmProvider;
+
+  const applyMeta = useCallback((data: MetaResponse, initial: boolean) => {
+    const status = data.configStatus;
     setMeta(data);
-    setConfigStatus(data.configStatus);
-    setReferenceId(data.configStatus.defaultReferenceId || "");
-    setLlmProvider(data.configStatus.llmProvider);
-    setLlmModel(data.configStatus.defaultModel);
-    setVertexTier(data.configStatus.defaultTier || "priority");
-    setAmbienceEnabled(data.configStatus.ambienceEnabled);
-    setAmbienceLevelSafe(data.configStatus.ambienceLevelDb);
-    setEndpointOverride(data.configStatus.endpoint);
-    setAuthScheme(data.configStatus.authScheme);
-    setShowConfigModal(!data.configStatus.ready);
+    setConfigStatus(status);
+    if (initial) {
+      setReferenceId(status.defaultReferenceId || "");
+      setLlmProvider(status.llmProvider);
+      setLlmModel(status.defaultModel);
+      setVertexTier(status.defaultTier || "priority");
+      setAmbienceEnabled(status.ambienceEnabled);
+      if (!Number.isNaN(status.ambienceLevelDb)) setAmbienceDb(status.ambienceLevelDb);
+      setEndpoint(status.endpoint);
+      setAuthScheme(status.authScheme);
+      setShowSetup(!status.ready);
+      return;
+    }
+    // A check after editing config.toml keeps the browser's choices, unless its provider is no longer set up.
+    if (!status.llmProviders.find((p) => p.id === providerRef.current)?.configured) {
+      setLlmProvider(status.llmProvider);
+      setLlmModel(status.defaultModel);
+    }
+    if (status.ready) setShowSetup(false);
   }, []);
 
-  function setAmbienceLevelSafe(val: number) {
-    if (!Number.isNaN(val)) setAmbienceDb(val);
-  }
+  const loadMeta = useCallback(
+    async (initial: boolean) => {
+      const response = await fetch("/api/meta");
+      if (!response.ok) throw new Error(`GET /api/meta: HTTP ${response.status}`);
+      applyMeta((await response.json()) as MetaResponse, initial);
+    },
+    [applyMeta],
+  );
+
+  /** Clears what belonged to the call; `ended` keeps how long it lasted for the band. */
+  const resetCallState = useCallback(() => {
+    const start = sessionStart.current;
+    if (start !== null) setEndedAfter((Date.now() - start) / 1000);
+    sessionStart.current = null;
+    liveReplies.current.clear();
+    setStarting(false);
+    setCallLive(false);
+    setPaused(false);
+    setSessionId("");
+    setSessionStartedAt(null);
+    setAgentSpeaking(false);
+    setThinking(false);
+  }, []);
+
+  /** Follows the conversation for the call band: who speaks, whether the LLM is working, why a call failed. */
+  const followEvent = useCallback((channel: string, type: string, payload: Record<string, unknown>) => {
+    if (channel === "S->") {
+      const replyId = String(payload.reply_id ?? "");
+      if (type === "reply.started") {
+        liveReplies.current.add(replyId);
+        setAgentSpeaking(true);
+        setThinking(false);
+      } else if (type === "reply.done" || type === "reply.interrupted") {
+        liveReplies.current.delete(replyId);
+        setAgentSpeaking(liveReplies.current.size > 0);
+      } else if (type === "turn.resumed") {
+        setThinking(false);
+      }
+    } else if (channel === "LLM->") {
+      if (type === "llm.request") setThinking(true);
+      else if (type === "llm.no_reply" || type === "llm.error" || type === "llm.eager_cancelled") setThinking(false);
+    } else if (channel === "WS") {
+      if (type === "ws.upgrade_refused") {
+        setFailure({
+          kind: "refused",
+          status: Number(payload.status ?? 0),
+          detail: String(payload.detail ?? "").trim(),
+          retryAfter: payload.retry_after ? String(payload.retry_after) : null,
+          message: null,
+        });
+      } else if (type === "ws.closed" && Number(payload.close_code) === 4002) {
+        setFailure({ kind: "spend_limit" });
+      }
+    }
+  }, []);
+
+  const queueEvent = useCallback((event: InspectorEvent) => {
+    // Events can come in bursts (raw audio frames: 100 a second); one render per frame is enough.
+    pendingEvents.current.push(event);
+    if (flushFrame.current !== null) return;
+    flushFrame.current = requestAnimationFrame(() => {
+      flushFrame.current = null;
+      const batch = pendingEvents.current;
+      pendingEvents.current = [];
+      setEvents((prev) => {
+        const next = prev.concat(batch);
+        return next.length > MAX_EVENTS ? next.slice(-MAX_EVENTS) : next;
+      });
+    });
+  }, []);
 
   useEffect(() => {
-    void fetchMeta().catch(console.error);
+    void loadMeta(true).catch(console.error);
 
     const proto = window.location.protocol === "https:" ? "wss" : "ws";
     const ws = new WebSocket(`${proto}://${window.location.host}/ws`);
@@ -108,64 +227,65 @@ export function App() {
       if (msg.kind === "order") {
         setOrder(msg.order);
       } else if (msg.kind === "call_state") {
-        const isLive = msg.live;
-        setCallLive(isLive);
-        if (!isLive) {
-          setPaused(false);
+        setStarting(false);
+        if (msg.live) {
+          setCallLive(true);
+        } else {
+          resetCallState();
           void rig.stopRig();
         }
       } else if (msg.kind === "session_ready") {
+        const start = Date.now();
+        sessionStart.current = start;
+        setSessionStartedAt(start);
         setSessionId(msg.session_id);
-        if (msg.output_sample_rate > 0) {
-          rig.setServerOutputRate(msg.output_sample_rate);
-        }
+        if (msg.output_sample_rate > 0) rig.setServerOutputRate(msg.output_sample_rate);
       } else if (msg.kind === "call_error") {
-        setCallError(msg.error || "Call failed");
+        const message = msg.error || "The call failed";
+        // A refused upgrade or a 4002 close was already explained from its event; keep that.
+        setFailure((prev) =>
+          prev?.kind === "spend_limit" ? prev : prev?.kind === "refused" ? { ...prev, message } : { kind: "other", message },
+        );
       } else if (msg.kind === "config_required") {
+        setStarting(false);
         setConfigStatus(msg.configStatus);
-        setShowConfigModal(true);
+        setShowSetup(true);
         void rig.stopRig();
       } else if (msg.kind === "event") {
         const payload = msg.payload;
-        const etype = String(payload.type ?? "unknown");
-        if (etype === "reply.interrupted" && payload.final === false) {
-          rig.flushSpeaker();
-        }
-        const now = new Date();
-        const ts = `${now.toTimeString().slice(0, 8)}.${String(now.getMilliseconds()).padStart(3, "0")}`;
-        setEvents((prev) => [
-          ...prev.slice(-1499),
-          {
-            id: nextEventId.current++,
-            ts,
-            channel: String(msg.channel),
-            type: etype,
-            seq: typeof payload.seq === "number" ? payload.seq : undefined,
-            payload,
-          },
-        ]);
+        const type = String(payload.type ?? "unknown");
+        if (type === "reply.interrupted" && payload.final === false) rig.flushSpeaker();
+        followEvent(msg.channel, type, payload);
+        queueEvent({
+          id: nextEventId.current++,
+          ts: timestamp(),
+          channel: String(msg.channel),
+          type,
+          seq: typeof payload.seq === "number" ? payload.seq : undefined,
+          payload,
+        });
       }
     };
 
     return () => {
       ws.close();
+      if (flushFrame.current !== null) cancelAnimationFrame(flushFrame.current);
+      flushFrame.current = null;
       void rig.stopRig();
     };
+    // The socket lives as long as the page.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  useEffect(() => {
-    logEndRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [events.length, filter]);
-
-  const sendWsJson = (payload: ClientCommand) => {
+  const send = useCallback((command: ClientCommand) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify(payload));
+      wsRef.current.send(JSON.stringify(command));
     }
-  };
+  }, []);
 
+  // Ambience, model, tier and raw frames apply at once, during a call too.
   useEffect(() => {
-    sendWsJson({
+    send({
       type: "config.live",
       ambience_enabled: ambienceEnabled,
       ambience_db: ambienceDb,
@@ -174,584 +294,236 @@ export function App() {
       vertex_tier: vertexTier,
       raw_audio: rawAudio,
     });
-  }, [ambienceEnabled, ambienceDb, llmProvider, llmModel, vertexTier, rawAudio]);
+  }, [send, ambienceEnabled, ambienceDb, llmProvider, llmModel, vertexTier, rawAudio]);
 
-  const llmProviders = configStatus?.llmProviders ?? [];
-  const llmModels = llmProviders.find((p) => p.id === llmProvider)?.models ?? meta?.models ?? [];
-  const pickLlmProvider = (id: LlmProviderId) => {
+  useEffect(() => {
+    setPing(null);
+  }, [llmProvider, llmModel, vertexTier]);
+
+  const providers = configStatus?.llmProviders ?? [];
+  const pickProvider = (id: LlmProviderId) => {
     setLlmProvider(id);
-    setLlmModel(llmProviders.find((p) => p.id === id)?.defaultModel ?? "");
+    setLlmModel(providers.find((p) => p.id === id)?.defaultModel ?? "");
   };
 
-  const handleToggleCall = async () => {
-    if (callLive) {
-      sendWsJson({ type: "call.stop" });
-      await rig.stopRig();
-      setCallLive(false);
+  const startCall = async () => {
+    if (starting || callLive) return;
+    setFailure(null);
+    setEndedAfter(null);
+    const runtimeAuth =
+      authScheme === "bearer" ? token.trim().length > 0 : username.trim().length > 0 && password.trim().length > 0;
+    if (configStatus && !configStatus.ready && !runtimeAuth) {
+      setShowSetup(true);
       return;
     }
 
-    setCallError(null);
-    // Check config readiness unless user typed runtime credentials in drawer
-    const hasRuntimeAuth =
-      (authScheme === "bearer" && bearerToken.trim().length > 0) ||
-      (authScheme === "basic" && basicUser.trim().length > 0 && basicPass.trim().length > 0);
-    if (configStatus && !configStatus.ready && !hasRuntimeAuth) {
-      setShowConfigModal(true);
-      return;
-    }
-
+    setStarting(true);
     try {
-      await rig.startRig(sampleRate, (pcmBuf) => {
-        if (wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(pcmBuf);
-        }
+      await rig.startRig(sampleRate, (pcm) => {
+        if (wsRef.current?.readyState === WebSocket.OPEN) wsRef.current.send(pcm);
       });
+      setMicProblem(null);
     } catch (err) {
-      setCallError(`Microphone permission / device error: ${String(err)}`);
+      const problem = describeMicError(err);
+      setMicProblem(problem.short);
+      setFailure({ kind: "mic", message: problem.message });
+      setStarting(false);
+      void rig.stopRig();
       return;
     }
 
-    sendWsJson({
+    send({
       type: "call.start",
       reference_id: referenceId,
       llm_provider: llmProvider,
       ...(llmModel ? { llm_model: llmModel } : {}),
       vertex_tier: vertexTier,
       sample_rate: sampleRate,
-      endpoint: endpointOverride,
+      endpoint,
       auth_scheme: authScheme,
-      token: bearerToken,
-      username: basicUser,
-      password: basicPass,
+      token,
+      username,
+      password,
       ambience_enabled: ambienceEnabled,
       ambience_db: ambienceDb,
       raw_audio: rawAudio,
     });
   };
 
-  const handleTogglePause = () => {
-    const next = !paused;
-    setPaused(next);
-    sendWsJson({ type: "listen.pause", paused: next });
+  const endCall = () => {
+    send({ type: "call.stop" });
+    resetCallState();
+    void rig.stopRig();
   };
 
-  const handleTestLlm = async () => {
-    setPingLoading(true);
+  const togglePause = () => {
+    const next = !paused;
+    setPaused(next);
+    send({ type: "listen.pause", paused: next });
+  };
+
+  const testLlm = async () => {
+    setPinging(true);
     try {
-      const resp = await fetch("/api/llm-ping", {
+      const response = await fetch("/api/llm-ping", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ provider: llmProvider, model: llmModel || undefined, tier: vertexTier }),
       });
-      const data = (await resp.json()) as LlmPingResult;
-      setPingResult(data);
+      setPing((await response.json()) as LlmPingResult);
     } catch (err) {
-      setPingResult({ ok: false, error: String(err) });
+      setPing({ ok: false, error: String(err) });
     } finally {
-      setPingLoading(false);
+      setPinging(false);
     }
   };
 
-  const filteredEvents = useMemo(() => {
-    return events.filter((e) => {
-      if (filter === "all") return true;
-      if (filter === "turns") return e.type.startsWith("turn.");
-      if (filter === "replies") return e.type.startsWith("reply.") || e.type === "agent.speech";
-      if (filter === "llm") return e.type.startsWith("llm.");
-      if (filter === "tools") return e.type.startsWith("tool.");
-      if (filter === "transcript") {
-        return (
-          e.type === "turn.committed" ||
-          e.type === "turn.eager" ||
-          e.type === "reply.done" ||
-          e.type === "reply.interrupted" ||
-          e.type === "tool.executed"
-        );
-      }
-      return true;
-    });
-  }, [events, filter]);
+  const testAudio = () => {
+    setTestingAudio(true);
+    rig
+      .testAudioHardware()
+      .then(() => setMicProblem(null))
+      .catch((err) => {
+        const problem = describeMicError(err);
+        setMicProblem(problem.short);
+        setFailure({ kind: "mic", message: problem.message });
+      })
+      .finally(() => setTestingAudio(false));
+  };
 
-  const activeDaypart = order?.daypart ?? "regular";
-  const visibleMenu = useMemo(() => {
-    return (meta?.menu ?? []).filter((m) => m.daypart === "all" || m.daypart === activeDaypart);
-  }, [meta, activeDaypart]);
+  const recheckConfig = () => {
+    setCheckingConfig(true);
+    loadMeta(false)
+      .catch(console.error)
+      .finally(() => setCheckingConfig(false));
+  };
+
+  const resetOrder = useCallback(() => send({ type: "order.reset" }), [send]);
+  const setDaypart = useCallback((daypart: OrderSnapshot["daypart"]) => send({ type: "order.daypart", daypart }), [send]);
+  const clearEvents = useCallback(() => setEvents([]), []);
+  const closeSetup = useCallback(() => setShowSetup(false), []);
+
+  const phase: CallPhase = callLive ? (sessionId ? "live" : "connecting") : starting ? "connecting" : endedAfter !== null ? "ended" : "idle";
+  const voiceMode: VoiceMode = paused ? "muted" : agentSpeaking ? "speaking" : thinking ? "thinking" : "listening";
+  const voiceName = VOICE_PRESETS.find((v) => v.id === referenceId)?.name ?? (referenceId ? "Custom voice" : "Default voice");
+  const callActive = callLive || starting;
 
   return (
-    <div className="app-shell">
-      {/* Automatic Modal when config.toml is missing or incomplete */}
-      {showConfigModal && configStatus && (
-        <div className="modal-backdrop">
-          <div className="modal-card">
-            <h2>Update config.toml First</h2>
-            <div style={{ fontSize: 13, color: "var(--muted)", lineHeight: 1.5 }}>
-              Required credentials or endpoint settings are missing in{" "}
-              <code>{configStatus.configPath}</code>. Copy <code>config.example.toml</code> to{" "}
-              <code>config.toml</code> and fill in the fields below:
-            </div>
-
-            {configStatus.missingFields.length > 0 && (
-              <div className="modal-missing">
-                <strong>Missing / Incomplete Fields:</strong>
-                <ul style={{ margin: "6px 0 0 18px", padding: 0 }}>
-                  {configStatus.missingFields.map((f, i) => (
-                    <li key={i}>{f}</li>
-                  ))}
-                </ul>
-              </div>
-            )}
-
-            <pre className="modal-code">{`# cp config.example.toml config.toml
-
-[fish_realtime]
-endpoint = "wss://api.fish.audio/v1/duplex/converse"
-auth_scheme = "bearer"     # or "basic"
-token = "your_fish_api_key"
-# username = ""            # used when auth_scheme = "basic"
-# password = ""
-
-# One LLM: a Gemini API key (or GEMINI_API_KEY) ...
-[gemini]
-api_key = "your_google_ai_studio_key"
-
-# ... or OpenAI / an OpenAI-compatible server (or OPENAI_API_KEY) ...
-# [openai]
-# api_key = "your_openai_key"
-# base_url = "https://api.openai.com/v1"
-
-# ... or Vertex AI.
-# [vertex_ai]
-# credentials_path = "/path/to/vertex-service-account.json"`}</pre>
-
-            <div style={{ display: "flex", justifyContent: "flex-end", gap: 10 }}>
-              <button className="btn" onClick={() => setShowConfigModal(false)}>
-                Inspect UI Anyway
-              </button>
-              <button className="btn btn-gemini" onClick={() => void fetchMeta()}>
-                Re-check config.toml
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      <header className="topbar">
-        <div className="topbar-row">
-          <div className="brand">
-            <span>Drive-Thru Realtime Agent</span>
-          </div>
-
-          <div className="field">
-            <label>Microphone</label>
-            <select
-              value={rig.inputDeviceId}
-              onChange={(e) => rig.setInputDeviceId(e.target.value)}
-            >
-              <option value="default">System Default Mic</option>
-              {rig.devices.inputs.map((d, i) => (
-                <option key={d.deviceId || i} value={d.deviceId}>
-                  {d.label || `Microphone ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="field">
-            <label>Speaker Output</label>
-            <select
-              value={rig.outputDeviceId}
-              onChange={(e) => rig.setOutputDeviceId(e.target.value)}
-            >
-              <option value="default">System Default Speaker</option>
-              {rig.devices.outputs.map((d, i) => (
-                <option key={d.deviceId || i} value={d.deviceId}>
-                  {d.label || `Speaker ${i + 1}`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <VoicePicker value={referenceId} onChange={setReferenceId} disabled={callLive} />
-
-          <div className="field">
-            <label>LLM</label>
-            <select
-              value={llmProvider}
-              onChange={(e) => pickLlmProvider(e.target.value as LlmProviderId)}
-              disabled={callLive}
-            >
-              {llmProviders.map((p) => (
-                <option key={p.id} value={p.id} disabled={!p.configured}>
-                  {p.configured ? p.label : `${p.label} (not configured)`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="field">
-            <label>Model</label>
-            <select value={llmModel} onChange={(e) => setLlmModel(e.target.value)}>
-              {llmModels.map((m) => (
-                <option key={m.id} value={m.id}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {llmProvider === "vertex_ai" && (
-            <div className="field">
-              <label>Vertex AI Tier</label>
-              <select value={vertexTier} onChange={(e) => setVertexTier(e.target.value as VertexTier)}>
-                <option value="priority">Priority (ON_DEMAND_PRIORITY)</option>
-                <option value="normal">Normal (ON_DEMAND)</option>
-              </select>
-            </div>
-          )}
-
-          <div className="field">
-            <label>Sample Rate</label>
-            <select
-              value={sampleRate}
-              onChange={(e) => setSampleRate(Number(e.target.value))}
-              disabled={callLive}
-            >
-              <option value={24000}>24,000 Hz</option>
-              <option value={44100}>44,100 Hz</option>
-              <option value={16000}>16,000 Hz</option>
-              <option value={48000}>48,000 Hz</option>
-            </select>
-          </div>
-        </div>
-
-        <div className="topbar-row">
-          <button
-            className={`btn ${callLive ? "btn-call-stop" : "btn-call-start"}`}
-            onClick={() => void handleToggleCall()}
-          >
-            {callLive ? "End Call" : "Start Drive-Thru Call"}
-          </button>
-
-          <button className="btn" onClick={handleTogglePause} disabled={!callLive}>
-            {paused ? "Resume Listening" : "Pause Listening"}
-          </button>
-
-          <button
-            className="btn"
-            onClick={() =>
-              void rig.testAudioHardware().catch((err) => setCallError(`Audio test failed: ${String(err)}`))
-            }
-          >
-            Test Mic &amp; Spk
-          </button>
-
-          <button className="btn btn-gemini" onClick={() => void handleTestLlm()} disabled={pingLoading}>
-            {pingLoading ? "Testing..." : "Test LLM"}
-          </button>
-
-          <button className="btn" onClick={() => setShowEndpointDrawer((v) => !v)} disabled={callLive}>
-            Endpoint &amp; Auth ({authScheme})
-          </button>
-
-          <div className="pill-group">
-            <label style={{ display: "flex", alignItems: "center", gap: 5, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={ambienceEnabled}
-                onChange={(e) => setAmbienceEnabled(e.target.checked)}
-              />
-              Backend Kitchen Ambience
-            </label>
-            <input
-              type="range"
-              min={-15}
-              max={10}
-              step={1}
-              value={ambienceDb}
-              onChange={(e) => setAmbienceDb(Number(e.target.value))}
-              disabled={!ambienceEnabled}
-              style={{ width: 75 }}
-            />
-            <span style={{ color: "var(--muted)", minWidth: 40 }}>
-              {ambienceDb >= 0 ? `+${ambienceDb}` : ambienceDb} dB
-            </span>
-          </div>
-
-          <div className="pill-group">
-            <label style={{ display: "flex", alignItems: "center", gap: 4, cursor: "pointer" }}>
-              <input
-                type="checkbox"
-                checked={rig.echoCancel}
-                onChange={(e) => rig.setEchoCancel(e.target.checked)}
-                disabled={callLive}
-              />
-              Speaker AEC
-            </label>
-          </div>
-
-          <div className="pill-group" style={{ marginLeft: "auto" }}>
-            <span>Mic</span>
-            <div className="meter-bar">
-              <div className="meter-fill" style={{ width: `${dbToPercent(rig.micDb)}%` }} />
-            </div>
-            <span>Spk</span>
-            <div className="meter-bar">
-              <div className="meter-fill" style={{ width: `${dbToPercent(rig.spkDb)}%` }} />
-            </div>
-            <span style={{ color: "var(--muted)" }}>Buf {rig.bufferedMs}ms</span>
-          </div>
-        </div>
-
-        {showEndpointDrawer && (
-          <div className="topbar-row" style={{ paddingTop: 4, borderTop: "1px dashed var(--border)" }}>
-            <div className="field" style={{ flex: 1 }}>
-              <label>Realtime WS Endpoint (defaults from config.toml)</label>
-              <input
-                type="text"
-                value={endpointOverride}
-                onChange={(e) => setEndpointOverride(e.target.value)}
-                placeholder="wss://api.fish.audio/v1/duplex/converse"
-              />
-            </div>
-            <div className="field">
-              <label>Auth Scheme</label>
-              <select value={authScheme} onChange={(e) => setAuthScheme(e.target.value as AuthScheme)}>
-                <option value="bearer">Bearer Token</option>
-                <option value="basic">Basic Auth</option>
-              </select>
-            </div>
-            {authScheme === "bearer" ? (
-              <div className="field">
-                <label>Bearer Token Override</label>
-                <input
-                  type="password"
-                  value={bearerToken}
-                  onChange={(e) => setBearerToken(e.target.value)}
-                  placeholder="Leave blank to use config.toml"
-                />
-              </div>
-            ) : (
-              <>
-                <div className="field">
-                  <label>Basic Username Override</label>
-                  <input
-                    type="text"
-                    value={basicUser}
-                    onChange={(e) => setBasicUser(e.target.value)}
-                    placeholder="Leave blank for config.toml"
-                  />
-                </div>
-                <div className="field">
-                  <label>Basic Password Override</label>
-                  <input
-                    type="password"
-                    value={basicPass}
-                    onChange={(e) => setBasicPass(e.target.value)}
-                    placeholder="Leave blank for config.toml"
-                  />
-                </div>
-              </>
-            )}
-          </div>
-        )}
-      </header>
-
-      {callError && (
-        <div className="error-banner">
-          <span>
-            <strong>Connection Error:</strong> {callError}
-          </span>
-          <button className="tab-btn" onClick={() => setCallError(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      {pingResult && (
-        <div className="ping-banner">
-          {pingResult.ok ? (
-            <span>
-              <strong>LLM Verified:</strong> {pingResult.provider} / {pingResult.model}
-              {pingResult.tier && (
-                <>
-                  {" "}
-                  | Tier Header: <code>{pingResult.tier}</code> → Response TrafficType:{" "}
-                  <strong style={{ color: "var(--gold)" }}>{pingResult.traffic_type}</strong>
-                </>
-              )}{" "}
-              | TTFT: <strong>{pingResult.ttft_ms} ms</strong> | Sample: &ldquo;{pingResult.sample_reply}&rdquo;
-            </span>
-          ) : (
-            <span style={{ color: "#fca5a5" }}>LLM Error: {pingResult.error}</span>
-          )}
-          <button className="tab-btn" onClick={() => setPingResult(null)}>
-            Dismiss
-          </button>
-        </div>
-      )}
-
-      <main className="workspace">
-        <section className="pos-column">
-          <div className="pos-screen">
-            <div className="pos-header">
-              <div>
-                <div className="pos-title">ORDER #{order?.order_number ?? 142}</div>
-                <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                  {sessionId ? `Live Session: ${sessionId}` : "Ready at Speaker Post 1 (Eager Mode Active)"}
-                </div>
-              </div>
-              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                <span className={`status-badge status-${order?.status ?? "open"}`}>
-                  {order?.status ?? "open"}
-                </span>
-                <button className="tab-btn" onClick={() => sendWsJson({ type: "order.reset" })}>
-                  Reset
-                </button>
-              </div>
-            </div>
-
-            <div className="order-lines">
-              {!order || order.lines.length === 0 ? (
-                <div className="empty-order">
-                  Start the call and order aloud — e.g.{" "}
-                  <em>&ldquo;Can I get a Burger meal with a large Lemon-Lime Soda, no pickles?&rdquo;</em>
-                </div>
-              ) : (
-                order.lines.map((line) => (
-                  <div key={line.line} className="order-item">
-                    <div>
-                      <div className="order-item-title">
-                        {line.qty}x {line.name}
-                        {line.meal && <span className="meal-tag">MEAL</span>}
-                      </div>
-                      <div className="order-item-sub">
-                        Size: {line.size}
-                        {line.meal && line.drink ? ` • Drink: ${line.drink}` : ""}
-                        {line.modifiers.length > 0 ? ` • ${line.modifiers.join(", ")}` : ""}
-                      </div>
-                    </div>
-                    <div style={{ fontWeight: 700 }}>${line.line_total.toFixed(2)}</div>
-                  </div>
-                ))
-              )}
-            </div>
-
-            <div className="totals">
-              <div className="totals-row">
-                <span>Subtotal</span>
-                <span>${(order?.subtotal ?? 0).toFixed(2)}</span>
-              </div>
-              <div className="totals-row">
-                <span>Tax (8.25%)</span>
-                <span>${(order?.tax ?? 0).toFixed(2)}</span>
-              </div>
-              <div className="totals-grand">
-                <span>Order Total</span>
-                <span>${(order?.total ?? 0).toFixed(2)}</span>
-              </div>
-            </div>
-          </div>
-
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <strong style={{ fontSize: 13 }}>
-              Menu Board ({activeDaypart === "breakfast" ? "Breakfast" : "Lunch & Dinner"})
-            </strong>
-            <div style={{ display: "flex", gap: 6 }}>
+    <div className="app">
+      <TopBar
+        ready={configStatus ? configStatus.ready : null}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+        onOpenSetup={() => setShowSetup(true)}
+      />
+      <main className="surface">
+        <CallBand
+          phase={phase}
+          ready={configStatus?.ready ?? true}
+          theme={theme}
+          voiceName={voiceName}
+          voiceSeed={referenceId}
+          sessionId={sessionId}
+          sessionStartedAt={sessionStartedAt}
+          endedAfter={endedAfter}
+          voiceMode={voiceMode}
+          agentSpeaking={agentSpeaking}
+          paused={paused}
+          micDb={rig.micDb}
+          spkDb={rig.spkDb}
+          bufferedMs={rig.bufferedMs}
+          onStart={() => void startCall()}
+          onEnd={endCall}
+          onTogglePause={togglePause}
+        />
+        <div className="mobile-tabs">
+          <div className="tabs-line" role="tablist" aria-label="Section">
+            {MOBILE_TABS.map((tab) => (
               <button
-                className={`tab-btn ${activeDaypart === "regular" ? "active" : ""}`}
-                onClick={() => sendWsJson({ type: "order.daypart", daypart: "regular" })}
+                key={tab.value}
+                type="button"
+                role="tab"
+                aria-selected={mobileTab === tab.value}
+                onClick={() => setMobileTab(tab.value)}
               >
-                Lunch &amp; Dinner
+                {tab.label}
               </button>
-              <button
-                className={`tab-btn ${activeDaypart === "breakfast" ? "active" : ""}`}
-                onClick={() => sendWsJson({ type: "order.daypart", daypart: "breakfast" })}
-              >
-                Breakfast
-              </button>
-            </div>
-          </div>
-
-          <div className="menu-grid">
-            {visibleMenu.map((item) => (
-              <div key={item.id} className="menu-card">
-                <div>
-                  <div style={{ fontWeight: 600 }}>{item.name}</div>
-                  <div style={{ fontSize: 10.5, color: "var(--muted)" }}>{item.category}</div>
-                </div>
-                <span className="menu-price">${item.price.toFixed(2)}</span>
-              </div>
             ))}
           </div>
-        </section>
-
-        <section className="inspector-column">
-          <div className="inspector-bar">
-            <div style={{ display: "flex", gap: 4 }}>
-              {(["all", "transcript", "turns", "replies", "llm", "tools"] as FilterTab[]).map((t) => (
-                <button
-                  key={t}
-                  className={`tab-btn ${filter === t ? "active" : ""}`}
-                  onClick={() => setFilter(t)}
-                >
-                  {t.toUpperCase()}
-                </button>
-              ))}
-            </div>
-            <div style={{ display: "flex", gap: 10, alignItems: "center", fontSize: 11.5 }}>
-              <label
-                style={{
-                  display: "flex",
-                  alignItems: "center",
-                  gap: 4,
-                  cursor: "pointer",
-                  color: "var(--muted)",
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={rawAudio}
-                  onChange={(e) => setRawAudio(e.target.checked)}
-                />
-                Raw Audio Frames
-              </label>
-              <button className="tab-btn" onClick={() => setEvents([])}>
-                Clear ({events.length})
-              </button>
-            </div>
-          </div>
-
-          <div className="event-list">
-            {filteredEvents.length === 0 ? (
-              <div style={{ color: "var(--muted)", padding: 24, textAlign: "center" }}>
-                All Fish Realtime frames (<code>session.*</code>, <code>turn.eager</code>,{" "}
-                <code>turn.committed</code>, <code>reply.*</code>), LLM hops, and Drive-Thru tool calls
-                will stream here live.
-              </div>
-            ) : (
-              filteredEvents.map((ev) => {
-                const rest: Record<string, unknown> = {};
-                for (const [k, v] of Object.entries(ev.payload)) {
-                  if (k !== "type" && k !== "seq") rest[k] = v;
-                }
-                return (
-                  <div key={ev.id} className={classifyEventRow(ev.type)}>
-                    <span className="ev-ts">{ev.ts}</span>
-                    <span className="ev-ch">
-                      {ev.channel}
-                      {ev.seq !== undefined ? `#${ev.seq}` : ""}
-                    </span>
-                    <span className="ev-type">{ev.type}</span>
-                    <span className="ev-body">{JSON.stringify(rest)}</span>
-                  </div>
-                );
-              })
+        </div>
+        <div className="body" data-tab={mobileTab}>
+          <div className="main">
+            {failure && (
+              <CallNotice
+                failure={failure}
+                onDismiss={() => setFailure(null)}
+                onRetry={() => void startCall()}
+                onOpenSetup={() => setShowSetup(true)}
+              />
             )}
-            <div ref={logEndRef} />
+            <div className="main-cols">
+              <OrderPanel order={order} menu={meta?.menu ?? []} onReset={resetOrder} onDaypart={setDaypart} />
+              <EventsPanel
+                events={events}
+                provider={llmProvider}
+                rawAudio={rawAudio}
+                onRawAudio={setRawAudio}
+                onClear={clearEvents}
+              />
+            </div>
           </div>
-        </section>
+          <SettingsAside
+            live={callActive}
+            inputs={rig.devices.inputs}
+            outputs={rig.devices.outputs}
+            inputDeviceId={rig.inputDeviceId}
+            outputDeviceId={rig.outputDeviceId}
+            onInputDevice={rig.setInputDeviceId}
+            onOutputDevice={rig.setOutputDeviceId}
+            micDb={rig.micDb}
+            spkDb={rig.spkDb}
+            micProblem={micProblem}
+            speakerPicker={"setSinkId" in HTMLMediaElement.prototype}
+            testingAudio={testingAudio}
+            onTestAudio={testAudio}
+            sampleRate={sampleRate}
+            onSampleRate={setSampleRate}
+            echoCancel={rig.echoCancel}
+            onEchoCancel={rig.setEchoCancel}
+            referenceId={referenceId}
+            onReferenceId={setReferenceId}
+            providers={providers}
+            provider={llmProvider}
+            onProvider={pickProvider}
+            model={llmModel}
+            onModel={setLlmModel}
+            tier={vertexTier}
+            onTier={setVertexTier}
+            ping={ping}
+            pinging={pinging}
+            onPing={() => void testLlm()}
+            ambienceEnabled={ambienceEnabled}
+            onAmbienceEnabled={setAmbienceEnabled}
+            ambienceDb={ambienceDb}
+            onAmbienceDb={setAmbienceDb}
+            connectionOpen={connectionOpen}
+            onConnectionOpen={setConnectionOpen}
+            endpoint={endpoint}
+            onEndpoint={setEndpoint}
+            authScheme={authScheme}
+            onAuthScheme={setAuthScheme}
+            token={token}
+            onToken={setToken}
+            username={username}
+            onUsername={setUsername}
+            password={password}
+            onPassword={setPassword}
+          />
+        </div>
       </main>
+      {showSetup && configStatus && (
+        <SetupModal status={configStatus} checking={checkingConfig} onClose={closeSetup} onRecheck={recheckConfig} />
+      )}
     </div>
   );
 }

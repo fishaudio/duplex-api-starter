@@ -3,7 +3,17 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Fish Audio Realtime — Drive-Thru Voice Agent Starter</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <title>Fish Audio Duplex API Starter</title>
+    <script>
+      // Apply the saved theme before the first paint (see src/client/useTheme.ts).
+      try {
+        if (localStorage.getItem("duplex-starter-theme") === "dark") {
+          document.documentElement.classList.add("dark");
+          document.documentElement.style.colorScheme = "dark";
+        }
+      } catch {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

@@ -96,10 +96,12 @@ The presets use Voice Library counterparts of the Live 3 voices. The Duplex hand
 
 - A menu and live order screen with quantities, modifiers, and totals.
 - Tools to look up menu items and add, change, remove, or confirm an order.
-- Interruptible speech and an event inspector for turns, replies, and tool calls.
+- Interruptible speech, a timeline of who is speaking, and an event inspector for turns, replies, and tool calls with their latency.
 - Microphone and speaker selection, browser echo cancellation, and a playback buffer.
 - Optional kitchen ambience, mixed on the server and lowered while the agent speaks.
 - LLM provider and model selection, a connectivity test, and Vertex AI traffic-tier selection.
+- A setup dialog that lists what `config.toml` still needs, and plain explanations when Fish Audio refuses or ends a call.
+- The Fish Audio look, in light and dark themes, on desktop and phone widths.
 
 The menu and prices are sample data. Order confirmation updates demo state; it does not submit a real order or take payment. Echo cancellation and response latency depend on the browser, devices, network, and selected model.
 
@@ -124,7 +126,7 @@ Start with these files:
 | `config.example.toml` | Connection, authentication, LLM provider, model, and ambience settings. |
 | `src/server/driveThru.ts` | Sample menu, order state, and business tools. Replace this for another workflow. |
 | `src/server/prompts.ts` | The agent's role, ordering instructions, and spoken-text rules. |
-| `src/client/App.tsx` | Browser controls, order display, and event inspector. |
+| `src/client/App.tsx` and `src/client/components/` | Call controls, settings, order display, setup dialog, and event inspector. Colours come from the Fish Audio design tokens in `src/client/styles/tokens/`. |
 | `src/server/brain.ts` | Turn handling, tool execution, and conversation history for every LLM provider. |
 | `src/server/llm/` | LLM providers: Gemini (API key or Vertex AI) and OpenAI-compatible Chat Completions. Add another by implementing `LlmProvider`. |
 | `src/server/heldAsides.ts` | Asides said while the agent speaks, held until its reply ends. |
