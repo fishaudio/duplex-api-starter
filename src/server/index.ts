@@ -27,6 +27,30 @@ const MIME_TYPES: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
+/** Vite's dev server (`npm run dev`), which proxies `/api` and `/ws` here. */
+const DEV_ORIGINS = new Set(["http://localhost:5173", "http://127.0.0.1:5173"]);
+
+/**
+ * Is this request from a page allowed to start calls billed to the configured keys? A page of any other
+ * site could otherwise open `/ws` or POST `/api/*` from a visitor's browser. Allowed: no `Origin` (curl,
+ * tests, server-to-server), the page this server serves (same host, or the host a reverse proxy puts in
+ * `X-Forwarded-Host`), and the Vite dev server. A cross-site page can set neither header on a WebSocket
+ * or on a POST without a CORS preflight, which this server never answers.
+ */
+export function originAllowed(req: http.IncomingMessage): boolean {
+  const origin = req.headers.origin;
+  if (!origin) return true;
+  if (DEV_ORIGINS.has(origin)) return true;
+  let host: string;
+  try {
+    host = new URL(origin).host;
+  } catch {
+    return false;
+  }
+  const forwardedHost = String(req.headers["x-forwarded-host"] ?? "").split(",")[0].trim();
+  return host === req.headers.host || (forwardedHost !== "" && host === forwardedHost);
+}
+
 function parseProvider(value: unknown): LlmProviderId | undefined {
   return (LLM_PROVIDER_ORDER as unknown[]).includes(value) ? (value as LlmProviderId) : undefined;
 }
@@ -72,6 +96,11 @@ export async function createStarterServer(configOverridePath?: string): Promise<
 
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url ?? "/", "http://localhost");
+
+    if (req.method === "POST" && url.pathname.startsWith("/api/") && !originAllowed(req)) {
+      sendJsonResponse(res, 403, { ok: false, error: "Cross-site request refused" });
+      return;
+    }
 
     if (req.method === "GET" && url.pathname === "/api/meta") {
       const { validation } = loadAndValidateConfig(configOverridePath);
@@ -133,6 +162,10 @@ export async function createStarterServer(configOverridePath?: string): Promise<
     const url = new URL(req.url ?? "/", "http://localhost");
     if (url.pathname !== "/ws") {
       socket.destroy();
+      return;
+    }
+    if (!originAllowed(req)) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
       return;
     }
     wss.handleUpgrade(req, socket, head, (ws) => {
@@ -247,12 +280,23 @@ export async function createStarterServer(configOverridePath?: string): Promise<
           cmd.auth_scheme === "basic" || cmd.auth_scheme === "bearer"
             ? cmd.auth_scheme
             : config.fish_realtime.auth_scheme;
+        // The credentials in config.toml go only to the endpoint in config.toml: another endpoint typed in
+        // the browser must come with its own.
+        const configCredentials = endpoint === config.fish_realtime.endpoint;
         const authHeader = buildAuthHeader({
           authScheme,
-          token: String(cmd.token ?? "").trim() || config.fish_realtime.token,
-          username: String(cmd.username ?? "").trim() || config.fish_realtime.username,
-          password: String(cmd.password ?? "").trim() || config.fish_realtime.password,
+          token: String(cmd.token ?? "").trim() || (configCredentials ? config.fish_realtime.token : ""),
+          username: String(cmd.username ?? "").trim() || (configCredentials ? config.fish_realtime.username : ""),
+          password: String(cmd.password ?? "").trim() || (configCredentials ? config.fish_realtime.password : ""),
         });
+        if (!authHeader && !configCredentials) {
+          sendJson({
+            kind: "call_error",
+            error: `The credentials in config.toml are sent only to ${config.fish_realtime.endpoint}. Enter a token for ${endpoint} under Endpoint & Auth.`,
+          });
+          sendJson({ kind: "call_state", live: false });
+          return;
+        }
 
         if (!authHeader || llmMissingFields(config, llmProvider).length > 0) {
           sendJson({

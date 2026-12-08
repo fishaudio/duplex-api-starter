@@ -37,16 +37,19 @@ api_key = ""
 default_model = "gemini-3.8-flash"
 
 [openai]
-# OpenAI API key. Empty: the OPENAI_API_KEY environment variable. A local server may need none.
+# API key for base_url. Empty: the OPENAI_API_KEY environment variable, also for another base_url
+# (it is sent there). A local server may need none.
 api_key = ""
 # Any OpenAI-compatible Chat Completions endpoint, for example:
 #   https://openrouter.ai/api/v1, https://api.groq.com/openai/v1, http://localhost:8000/v1 (vLLM),
 #   http://localhost:11434/v1 (Ollama)
 base_url = "https://api.openai.com/v1"
 # The model as that endpoint names it, e.g. "gpt-6-luna", or "meta-llama/llama-3.3-70b-instruct" on OpenRouter.
+# It must call tools in Chat Completions (models that do so only in the Responses API, such as gpt-6.1-terra, do not).
 default_model = "gpt-6-luna"
-# Sent only to OpenAI reasoning models (o-series, gpt-5 and later). Keep "none": it is the fastest, and
-# Chat Completions calls their tools only with "none". Empty sends nothing.
+# Sent only to OpenAI reasoning models (o-series, gpt-5 and later). Keep "none" for GPT-5.4 and later: it is
+# the fastest, and Chat Completions calls their tools only with "none". Older reasoning models do not take
+# "none": set "low", or leave it empty to send nothing.
 reasoning_effort = "none"
 
 [vertex_ai]

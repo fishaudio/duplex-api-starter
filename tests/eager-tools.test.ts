@@ -129,3 +129,36 @@ describe.each(PROVIDERS)("eager turns and tools with %s", (provider) => {
     expect(h.events.find((e) => e.type === "llm.error")).toMatchObject({ provider, error: "401 key refused" });
   });
 });
+
+describe("a run cancelled as its stream ends", () => {
+  it("runs none of its tool calls, though cancelling opened the commit gate", async () => {
+    const h = await harness("openai", []);
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    // The answer is complete, then the stream stays open a moment (as an HTTP stream does before it closes).
+    h.brain.llm = {
+      ...h.brain.llm,
+      id: "openai",
+      describe: () => ({ provider: "openai" }),
+      stream: async function* () {
+        asked = true;
+        yield {
+          type: "done" as const,
+          message: { role: "assistant" as const, text: "", toolCalls: [{ id: "c1", name: "add_item", args: { item: "Burger" } }] },
+        };
+        await released;
+      },
+    };
+    await h.send(eager("A burger"));
+    await until(() => asked);
+    await wait(20);
+
+    await h.send({ type: "turn.resumed", eager_id: "e1" });
+    release();
+    await wait(100);
+    expect(h.events.some((e) => e.type === "tool.executed")).toBe(false);
+    expect(h.events.some((e) => e.type === "llm.hop_done")).toBe(false);
+    expect(h.orderState.lines).toHaveLength(0);
+  });
+});

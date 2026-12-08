@@ -5,7 +5,7 @@ import path from "node:path";
 import { decode, encode } from "@msgpack/msgpack";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import WebSocket, { WebSocketServer } from "ws";
-import type { CallStartCommand, LlmPingResult, MetaResponse, ServerMessage } from "../src/shared/types.ts";
+import type { ClientCommand, LlmPingResult, MetaResponse, ServerMessage } from "../src/shared/types.ts";
 import { createStarterServer } from "../src/server/index.ts";
 import { scriptedLlm, userSaid, type Answer, type ScriptedLlm } from "./helpers/scriptedLlm.ts";
 
@@ -69,7 +69,7 @@ async function browser(base: string) {
     }
     throw new Error(`no ${kind}`);
   };
-  return { send: (cmd: CallStartCommand) => ws.send(JSON.stringify(cmd)), messages, waitFor };
+  return { send: (cmd: ClientCommand) => ws.send(JSON.stringify(cmd)), messages, waitFor };
 }
 
 describe("the LLM endpoints", () => {
@@ -93,8 +93,8 @@ describe("the LLM endpoints", () => {
     expect(ping.json.ttft_ms).toBeGreaterThanOrEqual(0);
     expect(llm.raw[0]).not.toHaveProperty("tools");
 
-    const alias = await post(`${base}/api/gemini-ping`, { model: "gpt-6.1-terra" });
-    expect(alias.json).toMatchObject({ ok: true, provider: "openai", model: "gpt-6.1-terra", sample_reply: "Hi there!" });
+    const alias = await post(`${base}/api/gemini-ping`, { model: "my-fine-tune" });
+    expect(alias.json).toMatchObject({ ok: true, provider: "openai", model: "my-fine-tune", sample_reply: "Hi there!" });
   });
 
   it("says which credential a provider that is not configured needs", async () => {
@@ -111,38 +111,59 @@ describe("the LLM endpoints", () => {
     expect(required.configStatus.missingFields).toContain("vertex_ai.credentials_path (path to GCP Service Account JSON)");
   });
 
-  it("runs a call on the provider and model the browser picks", async () => {
-    // A fake Fish endpoint: starts the session, then commits one guest turn once the welcome is sent.
+  it("runs a call on the provider and model the browser picks; config.live changes the model only for that provider", async () => {
+    // A fake Fish endpoint: starts the session; the test commits the guest's turns.
     const fish = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     await new Promise((resolve) => fish.once("listening", resolve));
     cleanups.push(() => new Promise<void>((resolve) => fish.close(() => resolve())));
     const replyTexts: Array<Record<string, unknown>> = [];
+    let fishSocket: WebSocket | null = null;
     fish.on("connection", (ws) => {
+      fishSocket = ws;
       ws.on("message", (data) => {
         const frame = decode(data as Buffer) as Record<string, unknown>;
         if (frame.type === "session.start") {
           ws.send(encode({ type: "session.started", session_id: "s1", audio: { output_sample_rate: 24000 }, text_rules: {} }));
         } else if (frame.type === "reply.text") {
           replyTexts.push(frame);
-          if (frame.reply_id === "r-welcome") {
-            ws.send(encode({ type: "turn.committed", turn_id: "t1", text: "One burger, please.", kind: "turn" }));
-          }
         }
       });
     });
+    const answered = () => replyTexts.filter((f) => f.reply_id !== "r-welcome" && f.last).length;
+    const until = async (check: () => boolean) => {
+      for (let i = 0; i < 300 && !check(); i++) await new Promise((r) => setTimeout(r, 10));
+      expect(check()).toBe(true);
+    };
+    const guestSays = async (turn: number, text: string) => {
+      fishSocket!.send(encode({ type: "turn.committed", turn_id: `t${turn}`, text, kind: "turn" }));
+      await until(() => answered() === turn);
+    };
 
-    const { base, llm } = await starter(["One burger, coming up."], [], `ws://127.0.0.1:${(fish.address() as AddressInfo).port}/v1/duplex/converse`);
+    const { base, llm } = await starter(
+      ["One burger, coming up.", "And a cola.", "Anything else?"],
+      [],
+      `ws://127.0.0.1:${(fish.address() as AddressInfo).port}/v1/duplex/converse`,
+    );
     const b = await browser(base);
-    b.send({ type: "call.start", sample_rate: 24000, llm_provider: "openai", llm_model: "gpt-6.1-terra" });
+    b.send({ type: "call.start", sample_rate: 24000, llm_provider: "openai", llm_model: "model-a" });
     await b.waitFor("session_ready");
-    for (let i = 0; i < 300 && !replyTexts.some((f) => f.reply_id !== "r-welcome" && f.last); i++) {
-      await new Promise((r) => setTimeout(r, 10));
-    }
+    await until(() => replyTexts.some((f) => f.reply_id === "r-welcome"));
 
-    expect(llm.raw[0]).toMatchObject({ model: "gpt-6.1-terra" });
+    await guestSays(1, "One burger, please.");
+    expect(llm.raw[0]).toMatchObject({ model: "model-a" });
     expect(llm.requests[0].at(-1)).toEqual(userSaid("One burger, please."));
     const answer = replyTexts.filter((f) => f.reply_id !== "r-welcome");
     expect(answer.map((f) => f.text).join("")).toBe("One burger, coming up.");
-    expect(answer.at(-1)?.last).toBe(true);
+
+    // A model of another provider waits for the next call; one of this call's provider applies at once.
+    b.send({ type: "config.live", llm_provider: "gemini", llm_model: "gemini-3.8-flash" });
+    await new Promise((r) => setTimeout(r, 50));
+    await guestSays(2, "And a cola.");
+    expect(llm.raw[1]).toMatchObject({ model: "model-a" });
+
+    b.send({ type: "config.live", llm_provider: "openai", llm_model: "model-b" });
+    await new Promise((r) => setTimeout(r, 50));
+    await guestSays(3, "That's it.");
+    expect(llm.raw[2]).toMatchObject({ model: "model-b" });
   });
 });

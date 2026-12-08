@@ -12,11 +12,11 @@ export const GEMINI_MODELS: LlmModelOption[] = [
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite" },
 ];
 
-/** Fast OpenAI models with function calling in Chat Completions (with `reasoning_effort: "none"`). */
-export const OPENAI_MODELS: LlmModelOption[] = [
-  { id: "gpt-6-luna", label: "GPT-6 Luna (Recommended)" },
-  { id: "gpt-6.1-terra", label: "GPT-6.1 Terra" },
-];
+/**
+ * Fast OpenAI models that call tools in Chat Completions (with `reasoning_effort: "none"`). Models that
+ * call tools only in the Responses API (such as `gpt-6.1-terra`) do not work here.
+ */
+export const OPENAI_MODELS: LlmModelOption[] = [{ id: "gpt-6-luna", label: "GPT-6 Luna (Recommended)" }];
 
 export const OPENAI_DEFAULT_BASE_URL = "https://api.openai.com/v1";
 

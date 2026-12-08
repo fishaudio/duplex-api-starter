@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { parse as parseToml } from "smol-toml";
+import { parse as parseToml, TomlError } from "smol-toml";
 import type {
   AuthScheme,
   ConfigValidation,
@@ -11,6 +11,7 @@ import type {
 } from "../shared/types.ts";
 import { DEFAULT_VOICE_REFERENCE_ID } from "../shared/voices.ts";
 import { LLM_PROVIDER_LABELS, modelOptionsFor, OPENAI_DEFAULT_BASE_URL } from "./llm/models.ts";
+import { withoutUrlCredentials } from "./llm/openai.ts";
 
 export { OPENAI_DEFAULT_BASE_URL };
 
@@ -130,6 +131,16 @@ export function defaultModelFor(config: AppConfig, provider: LlmProviderId): str
   return config[provider].default_model;
 }
 
+/** A URL with `user:pass@` in it: its credentials would be shown wherever the URL is. */
+function hasUrlCredentials(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return Boolean(parsed.username || parsed.password);
+  } catch {
+    return false;
+  }
+}
+
 /** What is missing for a call to use this provider; empty when it is ready. */
 export function llmMissingFields(config: AppConfig, provider: LlmProviderId): string[] {
   if (provider === "vertex_ai") {
@@ -144,6 +155,8 @@ export function llmMissingFields(config: AppConfig, provider: LlmProviderId): st
   const missing: string[] = [];
   if (!/^https?:\/\//.test(config.openai.base_url)) {
     missing.push("openai.base_url (must start with https:// or http://)");
+  } else if (hasUrlCredentials(config.openai.base_url)) {
+    missing.push("openai.base_url must not contain credentials (user:pass@): put the key in openai.api_key");
   }
   if (!llmConfigured(config, "openai")) {
     missing.push("openai.api_key (OpenAI API key, or set OPENAI_API_KEY)");
@@ -167,7 +180,7 @@ export function llmProviderStatuses(config: AppConfig): LlmProviderStatus[] {
       if (config.gemini.api_key_source) status.credentialSource = config.gemini.api_key_source;
     } else {
       if (config.openai.api_key_source) status.credentialSource = config.openai.api_key_source;
-      status.baseUrl = config.openai.base_url;
+      status.baseUrl = withoutUrlCredentials(config.openai.base_url);
     }
     return status;
   });
@@ -197,7 +210,12 @@ export function loadAndValidateConfig(
     try {
       raw = parseToml(fs.readFileSync(configPath, "utf8")) as Record<string, unknown>;
     } catch (err) {
-      syntaxError = `Invalid TOML syntax in config.toml: ${String(err)}`;
+      // Line and column only: the parser's message quotes the offending line, which may hold a key, and this
+      // text reaches the browser (`/api/meta`, `config_required`).
+      syntaxError =
+        err instanceof TomlError
+          ? `Invalid TOML syntax in config.toml at line ${err.line}, column ${err.column}`
+          : "Invalid TOML syntax in config.toml";
     }
   }
 

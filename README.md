@@ -25,7 +25,7 @@ Copy the configuration template:
 cp config.example.toml config.toml
 ```
 
-Edit `config.toml` with your Fish Audio API key and the credentials of one LLM. The template explains the settings. Keep credentials on your server; `config.toml` is ignored by Git.
+Edit `config.toml` with your Fish Audio API key and the credentials of one LLM. The template explains the settings. Keep credentials on your server; `config.toml` is ignored by Git. The server refuses `/ws` and `POST /api/*` requests from pages on other sites, and sends the Fish credentials in `config.toml` only to the endpoint in `config.toml`.
 
 Install dependencies and start development mode:
 
@@ -65,9 +65,9 @@ Set the credentials of one provider in `config.toml`. With the default `[llm] pr
 | `openai`: OpenAI or an OpenAI-compatible endpoint | `[openai] api_key`, or `OPENAI_API_KEY`; set `base_url` for another endpoint | `gpt-6-luna` |
 | `vertex_ai`: Gemini on Vertex AI | `[vertex_ai] credentials_path` (service account JSON) | `gemini-3.8-flash` |
 
-A key in `config.toml` takes precedence over the environment variable.
+A key in `config.toml` takes precedence over the environment variable. `OPENAI_API_KEY` is also used for a custom `base_url`, and is sent to that endpoint.
 
-For an OpenAI-compatible endpoint, set `base_url` and `default_model` to the endpoint's values. Examples are `https://openrouter.ai/api/v1`, `https://api.groq.com/openai/v1`, `http://localhost:8000/v1` (vLLM), and `http://localhost:11434/v1` (Ollama). A local server may not require `api_key`. The model must support streaming tool calls in Chat Completions. OpenAI reasoning models (the o-series, and gpt-5 and later) receive `reasoning_effort`, which defaults to `"none"`. This setting is the fastest, and Chat Completions calls tools for these models only with `"none"`.
+For an OpenAI-compatible endpoint, set `base_url` and `default_model` to the endpoint's values. Examples are `https://openrouter.ai/api/v1`, `https://api.groq.com/openai/v1`, `http://localhost:8000/v1` (vLLM), and `http://localhost:11434/v1` (Ollama). A local server may not require `api_key`. The model must support streaming tool calls in Chat Completions; models that call tools only in the Responses API, such as `gpt-6.1-terra`, do not work. OpenAI reasoning models (the o-series, and gpt-5 and later) receive `reasoning_effort`, which defaults to `"none"`. Keep `"none"` for GPT-5.4 and later: it is the fastest, and Chat Completions calls tools for these models only with `"none"`. Older reasoning models do not accept `"none"`; set `"low"`, or an empty string to send nothing.
 
 The browser lists the providers that have credentials and their models. Use **Test LLM** to time a short answer from the selected model (`POST /api/llm-ping`). The provider applies to the next call; the model can also change during a call.
 

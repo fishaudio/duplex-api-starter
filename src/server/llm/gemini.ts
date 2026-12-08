@@ -14,6 +14,7 @@ import {
   type Content,
   type GenerateContentParameters,
   type GenerateContentResponse,
+  type GoogleGenAIOptions,
   type Part,
   type Schema,
   type Tool,
@@ -102,6 +103,32 @@ export interface GenAiModels {
   generateContentStream(params: GenerateContentParameters): Promise<AsyncIterable<GenerateContentResponse>>;
 }
 
+/** The Vertex AI client for a tier: `priority` sends Vertex's shared-request headers (ON_DEMAND_PRIORITY). */
+export function vertexClientOptions(opts: {
+  credentialsPath: string;
+  projectId: string;
+  location: string;
+  tier: VertexTier;
+}): GoogleGenAIOptions {
+  const headers =
+    opts.tier === "priority"
+      ? { "X-Vertex-AI-LLM-Request-Type": "shared", "X-Vertex-AI-LLM-Shared-Request-Type": "priority" }
+      : undefined;
+  return {
+    vertexai: true,
+    project: opts.projectId,
+    location: opts.location,
+    googleAuthOptions: { keyFilename: opts.credentialsPath },
+    httpOptions: headers ? { headers } : undefined,
+  };
+}
+
+/**
+ * SDK clients, kept for the life of the server: a Vertex AI client holds its OAuth token, and a new one
+ * would fetch another before the next hop. One per credentials, location and tier (or key and host).
+ */
+const clients = new Map<string, { models: GenAiModels; projectId?: string }>();
+
 export type GeminiProviderOptions =
   | {
       id: "vertex_ai";
@@ -142,6 +169,14 @@ export class GeminiProvider implements LlmProvider {
   private connect(): { models: GenAiModels; projectId?: string } {
     const opts = this.opts;
     if (opts.client) return { models: opts.client };
+    const key =
+      opts.id === "gemini"
+        ? JSON.stringify(["gemini", opts.apiKey, opts.baseUrl ?? ""])
+        : JSON.stringify(["vertex_ai", opts.credentialsPath, opts.location, this.tier]);
+    const cached = clients.get(key);
+    if (cached) return cached;
+
+    let client: { models: GenAiModels; projectId?: string };
     if (opts.id === "gemini") {
       if (!opts.apiKey) throw new Error("Gemini API key missing: set [gemini] api_key in config.toml or GEMINI_API_KEY.");
       const ai = new GoogleGenAI({
@@ -149,26 +184,19 @@ export class GeminiProvider implements LlmProvider {
         apiKey: opts.apiKey,
         httpOptions: opts.baseUrl ? { baseUrl: opts.baseUrl } : undefined,
       });
-      return { models: ai.models };
+      client = { models: ai.models };
+    } else {
+      if (!opts.credentialsPath || !fs.existsSync(opts.credentialsPath)) {
+        throw new Error(`Vertex credentials file not found: '${opts.credentialsPath}'. Update config.toml.`);
+      }
+      const sa = JSON.parse(fs.readFileSync(opts.credentialsPath, "utf8")) as { project_id: string };
+      const ai = new GoogleGenAI(
+        vertexClientOptions({ credentialsPath: opts.credentialsPath, projectId: sa.project_id, location: opts.location, tier: this.tier }),
+      );
+      client = { models: ai.models, projectId: sa.project_id };
     }
-
-    if (!opts.credentialsPath || !fs.existsSync(opts.credentialsPath)) {
-      throw new Error(`Vertex credentials file not found: '${opts.credentialsPath}'. Update config.toml.`);
-    }
-    const sa = JSON.parse(fs.readFileSync(opts.credentialsPath, "utf8")) as { project_id: string };
-    const headers: Record<string, string> = {};
-    if (this.tier === "priority") {
-      headers["X-Vertex-AI-LLM-Request-Type"] = "shared";
-      headers["X-Vertex-AI-LLM-Shared-Request-Type"] = "priority";
-    }
-    const ai = new GoogleGenAI({
-      vertexai: true,
-      project: sa.project_id,
-      location: opts.location,
-      googleAuthOptions: { keyFilename: opts.credentialsPath },
-      httpOptions: Object.keys(headers).length > 0 ? { headers } : undefined,
-    });
-    return { models: ai.models, projectId: sa.project_id };
+    clients.set(key, client);
+    return client;
   }
 
   public async *stream(request: LlmRequest): AsyncGenerator<LlmEvent> {

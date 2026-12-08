@@ -50,6 +50,19 @@ interface ChatCompletionChunk {
   error?: { message?: string };
 }
 
+/** The URL as it can be shown: without `user:pass@` (config validation refuses such a base URL anyway). */
+export function withoutUrlCredentials(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (!parsed.username && !parsed.password) return url;
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString().replace(/\/+$/, "");
+  } catch {
+    return url;
+  }
+}
+
 /** OpenAI's reasoning models, also behind a vendor prefix such as `openai/` on OpenRouter. */
 export function isOpenAiReasoningModel(model: string): boolean {
   const name = model.slice(model.lastIndexOf("/") + 1).toLowerCase();
@@ -153,7 +166,7 @@ export class OpenAIProvider implements LlmProvider {
   }
 
   public describe(): Record<string, unknown> {
-    return { provider: this.id, model: this.model, base_url: this.baseUrl };
+    return { provider: this.id, model: this.model, base_url: withoutUrlCredentials(this.baseUrl) };
   }
 
   /** The Chat Completions request body for these messages. */
@@ -192,7 +205,9 @@ export class OpenAIProvider implements LlmProvider {
       } catch {
         // not JSON: the raw body says it
       }
-      throw new Error(`OpenAI-compatible API at ${this.baseUrl} returned HTTP ${response.status}: ${detail}`);
+      throw new Error(
+        `OpenAI-compatible API at ${withoutUrlCredentials(this.baseUrl)} returned HTTP ${response.status}: ${detail}`,
+      );
     }
     return response.body;
   }
@@ -200,8 +215,11 @@ export class OpenAIProvider implements LlmProvider {
   public async *stream(request: LlmRequest): AsyncGenerator<LlmEvent> {
     const body = await this.post(this.requestBody(request), request.signal);
     let text = "";
-    const calls = new Map<number, { id: string; name: string; args: string }>();
-    let lastIndex = -1;
+    // Calls in the order they started. `index` usually tells which call a delta belongs to, but some
+    // servers reuse an index for parallel calls (each starting with its own id) or leave it out.
+    const calls: Array<{ id: string; name: string; args: string }> = [];
+    const byIndex = new Map<number, number>();
+    let last = -1;
 
     for await (const data of readSseData(body)) {
       if (data === "[DONE]") break;
@@ -214,24 +232,34 @@ export class OpenAIProvider implements LlmProvider {
         yield { type: "text", text: delta.content };
       }
       for (const piece of delta.tool_calls ?? []) {
-        // Servers that leave out `index` start each call with its id (some repeat it on every piece).
-        let index = piece.index;
-        if (index === undefined) {
-          const known = piece.id ? [...calls].find(([, call]) => call.id === piece.id)?.[0] : undefined;
-          index = known ?? (piece.id || lastIndex < 0 ? calls.size : lastIndex);
+        let at: number | undefined;
+        if (piece.index !== undefined) {
+          at = byIndex.get(piece.index);
+          // The same index with another id is the next parallel call, not more of this one.
+          if (at !== undefined && piece.id && calls[at].id && calls[at].id !== piece.id) at = undefined;
+        } else if (piece.id) {
+          const known = calls.findIndex((call) => call.id === piece.id);
+          at = known >= 0 ? known : undefined;
+        } else if (last >= 0) {
+          at = last;
         }
-        lastIndex = index;
-        const call = calls.get(index) ?? { id: "", name: "", args: "" };
+        if (at === undefined) {
+          at = calls.push({ id: "", name: "", args: "" }) - 1;
+        }
+        if (piece.index !== undefined) byIndex.set(piece.index, at);
+        last = at;
+        const call = calls[at];
         if (piece.id) call.id = piece.id;
         if (piece.function?.name && !call.name) call.name = piece.function.name;
         if (piece.function?.arguments) call.args += piece.function.arguments;
-        calls.set(index, call);
       }
     }
 
-    const toolCalls: ToolCall[] = [...calls.entries()]
-      .sort(([a], [b]) => a - b)
-      .map(([index, call]) => ({ id: call.id || `call_${index}`, name: call.name || "unknown", args: parseArguments(call.args) }));
+    const toolCalls: ToolCall[] = calls.map((call, i) => ({
+      id: call.id || `call_${i}`,
+      name: call.name || "unknown",
+      args: parseArguments(call.args),
+    }));
     yield { type: "done", message: { role: "assistant", text, toolCalls } };
   }
 
@@ -253,7 +281,7 @@ export class OpenAIProvider implements LlmProvider {
       ok: true,
       provider: this.id,
       model: this.model,
-      base_url: this.baseUrl,
+      base_url: withoutUrlCredentials(this.baseUrl),
       ttft_ms: roundMs(ttftMs ?? totalMs),
       total_ms: roundMs(totalMs),
       sample_reply: textChunks.join("").trim(),

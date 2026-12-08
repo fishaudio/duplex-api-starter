@@ -4,7 +4,8 @@ import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { DRIVE_THRU_TOOLS } from "../src/server/driveThru.ts";
-import { toGeminiContents, toGeminiTool } from "../src/server/llm/gemini.ts";
+import os from "node:os";
+import { GeminiProvider, toGeminiContents, toGeminiTool, vertexClientOptions } from "../src/server/llm/gemini.ts";
 import { isOpenAiReasoningModel, OpenAIProvider, toOpenAiMessages } from "../src/server/llm/openai.ts";
 import { withToolResultsPaired, type ChatMessage, type LlmEvent, type LlmProvider } from "../src/server/llm/types.ts";
 import { scriptedLlm, type ScriptedLlm } from "./helpers/scriptedLlm.ts";
@@ -135,6 +136,23 @@ describe("OpenAI / OpenAI-compatible Chat Completions", () => {
     ]);
   });
 
+  it("starts a new call when a parallel call reuses index 0 with its own id", async () => {
+    const chunk = (delta: Record<string, unknown>) => `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`;
+    const { url } = await rawServer([
+      chunk({ tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "add_item", arguments: '{"item":"Bur' } }] }),
+      chunk({ tool_calls: [{ index: 0, function: { arguments: 'ger"}' } }] }),
+      chunk({ tool_calls: [{ index: 0, id: "call_2", type: "function", function: { name: "add_item", arguments: '{"item":' } }] }),
+      chunk({ tool_calls: [{ index: 0, function: { arguments: '"Cola","size":"large"}' } }] }),
+      "data: [DONE]\n\n",
+    ]);
+    const provider = new OpenAIProvider({ apiKey: "k", baseUrl: url, model: "gpt-6-luna", reasoningEffort: "none" });
+    const done = doneOf(await collect(provider, [{ role: "user", text: "A burger and a large cola" }]));
+    expect(done.message.toolCalls).toEqual([
+      { id: "call_1", name: "add_item", args: { item: "Burger" } },
+      { id: "call_2", name: "add_item", args: { item: "Cola", size: "large" } },
+    ]);
+  });
+
   it("says what an HTTP error or a stream error was", async () => {
     const { url } = await rawServer([JSON.stringify({ error: { message: "Incorrect API key provided" } })], 401);
     const provider = new OpenAIProvider({ apiKey: "bad", baseUrl: url, model: "gpt-6-luna", reasoningEffort: "none" });
@@ -217,6 +235,41 @@ describe("Gemini API (Google AI Studio key)", () => {
     await expect(pending).rejects.toThrow(/abort/i);
     await new Promise((r) => setTimeout(r, 50));
     expect(llm.aborted).toBe(1);
+  });
+});
+
+describe("Vertex AI", () => {
+  it("sends the shared-request priority headers on the priority tier only", () => {
+    const base = { credentialsPath: "/sa.json", projectId: "demo", location: "global" };
+    expect(vertexClientOptions({ ...base, tier: "priority" })).toEqual({
+      vertexai: true,
+      project: "demo",
+      location: "global",
+      googleAuthOptions: { keyFilename: "/sa.json" },
+      httpOptions: {
+        headers: { "X-Vertex-AI-LLM-Request-Type": "shared", "X-Vertex-AI-LLM-Shared-Request-Type": "priority" },
+      },
+    });
+    expect(vertexClientOptions({ ...base, tier: "normal" }).httpOptions).toBeUndefined();
+  });
+
+  it("keeps one client per credentials and tier, so a hop does not fetch a new OAuth token", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "starter-vertex-"));
+    closers.push(async () => fs.rmSync(dir, { recursive: true, force: true }));
+    const credentialsPath = path.join(dir, "sa.json");
+    fs.writeFileSync(credentialsPath, JSON.stringify({ project_id: "demo" }));
+    const make = () => new GeminiProvider({ id: "vertex_ai", credentialsPath, location: "global", model: "gemini-3.8-flash", tier: "priority" });
+    const connect = (p: GeminiProvider) => (p as unknown as { connect(): { models: unknown; projectId?: string } }).connect();
+
+    const first = make();
+    const priority = connect(first);
+    expect(priority.projectId).toBe("demo");
+    expect(connect(first)).toBe(priority);
+    expect(connect(make())).toBe(priority);
+    first.tier = "normal";
+    const normal = connect(first);
+    expect(normal).not.toBe(priority);
+    expect(connect(first)).toBe(normal);
   });
 });
 

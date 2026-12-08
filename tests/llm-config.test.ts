@@ -93,7 +93,8 @@ describe("[llm] provider selection", () => {
     expect(validation).toMatchObject({ ready: true, llmProvider: "openai", defaultModel: "gpt-6-luna" });
     const status = validation.llmProviders.find((p) => p.id === "openai")!;
     expect(status).toMatchObject({ configured: true, credentialSource: "OPENAI_API_KEY", baseUrl: "https://api.openai.com/v1" });
-    expect(status.models.map((m) => m.id)).toEqual(["gpt-6-luna", "gpt-6.1-terra"]);
+    // Only models that call tools in Chat Completions (gpt-6.1-terra needs the Responses API for tools).
+    expect(status.models.map((m) => m.id)).toEqual(["gpt-6-luna"]);
     const llm = createLlmProvider(config);
     expect(llm).toBeInstanceOf(OpenAIProvider);
     expect((llm as OpenAIProvider).requestBody({ system: "s", messages: [], maxOutputTokens: 700 })).toMatchObject({
@@ -146,6 +147,26 @@ describe("[llm] provider selection", () => {
 
     const badUrl = loadAndValidateConfig(configWith("[llm]", 'provider = "openai"', "[openai]", 'api_key = "k"', 'base_url = "api.openai.com"'));
     expect(badUrl.validation.missingFields).toEqual(["openai.base_url (must start with https:// or http://)"]);
+  });
+
+  it("reports a TOML syntax error by line and column only, never with the line (it may hold a key)", () => {
+    const file = configWith("[openai]", 'api_key = "sk-secret-123');
+    const { validation } = loadAndValidateConfig(file);
+    expect(validation.ready).toBe(false);
+    expect(validation.missingFields).toEqual(["Invalid TOML syntax in config.toml at line 4, column 11"]);
+    expect(JSON.stringify(validation)).not.toContain("sk-secret-123");
+  });
+
+  it("refuses a base_url with user:pass@ in it, and never shows them", () => {
+    const { config, validation } = loadAndValidateConfig(
+      configWith("[llm]", 'provider = "openai"', "[openai]", 'base_url = "https://user:sk-pass-456@llm.example.com/v1"'),
+    );
+    expect(validation.missingFields).toEqual([
+      "openai.base_url must not contain credentials (user:pass@): put the key in openai.api_key",
+    ]);
+    expect(validation.llmProviders.find((p) => p.id === "openai")?.baseUrl).toBe("https://llm.example.com/v1");
+    expect(JSON.stringify(validation)).not.toContain("sk-pass-456");
+    expect(JSON.stringify(createLlmProvider(config).describe())).not.toContain("sk-pass-456");
   });
 
   it("validates the provider the browser picks instead of the configured one", () => {

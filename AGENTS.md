@@ -13,7 +13,7 @@ This repository is the **100% Full-Stack TypeScript Fish Audio Duplex API Starte
 - `src/server/heldAsides.ts` — **Asides Said Over a Reply**: Holds the words of a `kind: "aside"` commit that arrives while a reply is in flight, until the reply ends; `brain.ts` then passes them to the LLM as the guest's words.
 - `src/server/prompts.ts` — **Spoken Prompt Rules**: Dynamically formats the spoken system prompt using `session.started.text_rules`.
 - `src/server/driveThru.ts` — **Domain Scenario & Tools (Swap this first!)**: Menu catalog, order POS state, and tool schemas as JSON Schema (`DRIVE_THRU_TOOLS`), which each provider turns into its own function declarations.
-- `src/server/index.ts` — **HTTP + WebSocket Bridge**: Serves `/api/meta`, `/api/llm-ping` (alias `/api/gemini-ping`), and `/ws`.
+- `src/server/index.ts` — **HTTP + WebSocket Bridge**: Serves `/api/meta`, `/api/llm-ping` (alias `/api/gemini-ping`), and `/ws`. Refuses `/ws` and `POST /api/*` from other sites' pages (`originAllowed`), and sends config.toml's Fish credentials only to config.toml's endpoint.
 - `src/client/` — **React 19 + TypeScript Frontend**: Device selectors, missing-`config.toml` setup modal, POS order screen, `<audio>` AEC speaker routing, and real-time Event Inspector.
 
 ## Critical Fish Audio Duplex API Protocol Invariants
