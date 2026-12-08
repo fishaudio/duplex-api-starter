@@ -162,3 +162,18 @@ describe("a run cancelled as its stream ends", () => {
     expect(h.orderState.lines).toHaveLength(0);
   });
 });
+
+describe("Gemini 3 behind an OpenAI-compatible gateway", () => {
+  it("sends each tool call's thought_signature back on the next hop, from the history", async () => {
+    const signature = { google: { thought_signature: "c2lnLWdhdGV3YXk=" } };
+    const h = await harness("openai", [{ call: "add_item", args: { item: "Cheeseburger" }, extra: signature }, "One cheeseburger."]);
+    await h.send(committed("A cheeseburger", null));
+    await until(() => h.frames.some((f) => f.last));
+
+    const messages = h.llm.raw[1].messages as Array<{ role: string; tool_calls?: Array<Record<string, unknown>> }>;
+    const withCalls = messages.filter((m) => m.tool_calls);
+    expect(withCalls).toHaveLength(1);
+    expect(withCalls[0].tool_calls![0]).toMatchObject({ function: { name: "add_item" }, extra_content: signature });
+    expect(h.orderState.lines.map((l) => l.name)).toEqual(["Cheeseburger"]);
+  });
+});

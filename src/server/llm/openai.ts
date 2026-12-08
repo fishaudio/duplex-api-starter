@@ -5,7 +5,8 @@
  *  - Text deltas are spoken as they stream; `tool_calls` deltas are put together by `index` (id and name
  *    in the first, `arguments` in pieces) and run when the stream ends.
  *  - Tool answers go back as `role: "tool"` messages, one per `tool_call_id`, right after the assistant
- *    message that made the calls.
+ *    message that made the calls; a call's `extra_content` (Gemini 3's `thought_signature` behind an
+ *    OpenAI-compatible gateway) goes back on that call as it came.
  *  - The run's `AbortSignal` closes the HTTP request when the turn is cancelled.
  *  - OpenAI reasoning models (o-series, gpt-5 and later) take `reasoning_effort` and
  *    `max_completion_tokens` and no `temperature`; Chat Completions calls their tools only with
@@ -16,6 +17,7 @@ import type { LlmPingResult } from "../../shared/types.ts";
 import {
   roundMs,
   withToolResultsPaired,
+  type AssistantMessage,
   type ChatMessage,
   type LlmEvent,
   type LlmProvider,
@@ -28,6 +30,8 @@ interface OpenAiToolCall {
   id: string;
   type: "function";
   function: { name: string; arguments: string };
+  /** Vendor data on the call, such as Gemini's `{ google: { thought_signature } }`: echoed back as it came. */
+  extra_content?: Record<string, unknown>;
 }
 
 export type OpenAiMessage =
@@ -44,6 +48,7 @@ interface ChatCompletionChunk {
         index?: number;
         id?: string;
         function?: { name?: string; arguments?: string };
+        extra_content?: Record<string, unknown>;
       }>;
     };
   }>;
@@ -86,6 +91,7 @@ export function toOpenAiMessages(system: string, messages: ChatMessage[]): OpenA
         out.push({ role: "tool", tool_call_id: result.callId, content: JSON.stringify(result.response) });
       }
     } else if (message.toolCalls?.length) {
+      const extras = message.native?.provider === "openai" ? message.native.toolCallExtras : {};
       out.push({
         role: "assistant",
         content: message.text || null,
@@ -93,6 +99,7 @@ export function toOpenAiMessages(system: string, messages: ChatMessage[]): OpenA
           id: call.id,
           type: "function",
           function: { name: call.name, arguments: JSON.stringify(call.args) },
+          ...(extras[call.id] ? { extra_content: extras[call.id] } : {}),
         })),
       });
     } else {
@@ -217,7 +224,7 @@ export class OpenAIProvider implements LlmProvider {
     let text = "";
     // Calls in the order they started. `index` usually tells which call a delta belongs to, but some
     // servers reuse an index for parallel calls (each starting with its own id) or leave it out.
-    const calls: Array<{ id: string; name: string; args: string }> = [];
+    const calls: Array<{ id: string; name: string; args: string; extra?: Record<string, unknown> }> = [];
     const byIndex = new Map<number, number>();
     let last = -1;
 
@@ -252,6 +259,7 @@ export class OpenAIProvider implements LlmProvider {
         if (piece.id) call.id = piece.id;
         if (piece.function?.name && !call.name) call.name = piece.function.name;
         if (piece.function?.arguments) call.args += piece.function.arguments;
+        if (piece.extra_content) call.extra = { ...call.extra, ...piece.extra_content };
       }
     }
 
@@ -260,7 +268,12 @@ export class OpenAIProvider implements LlmProvider {
       name: call.name || "unknown",
       args: parseArguments(call.args),
     }));
-    yield { type: "done", message: { role: "assistant", text, toolCalls } };
+    const message: AssistantMessage = { role: "assistant", text, toolCalls };
+    const extras = Object.fromEntries(
+      calls.flatMap((call, i) => (call.extra ? [[toolCalls[i].id, call.extra] as const] : [])),
+    );
+    if (Object.keys(extras).length > 0) message.native = { provider: "openai", toolCallExtras: extras };
+    yield { type: "done", message };
   }
 
   public async ping(system: string, prompt: string): Promise<LlmPingResult> {

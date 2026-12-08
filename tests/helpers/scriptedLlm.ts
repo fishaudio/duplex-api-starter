@@ -14,8 +14,11 @@ import { GeminiProvider } from "../../src/server/llm/gemini.ts";
 import { OpenAIProvider, type OpenAiMessage } from "../../src/server/llm/openai.ts";
 import type { LlmProvider } from "../../src/server/llm/types.ts";
 
-/** Words to say ("" = no words at all), a tool call, or a stream that only an abort ends. */
-export type Answer = string | { call: string; args: Record<string, unknown> } | { hang: true };
+/**
+ * Words to say ("" = no words at all), a tool call, or a stream that only an abort ends. A tool call's
+ * `extra` is sent as the OpenAI call's `extra_content`, as Gemini 3 behind an OpenAI-compatible gateway does.
+ */
+export type Answer = string | { call: string; args: Record<string, unknown>; extra?: Record<string, unknown> } | { hang: true };
 
 /** One message of a request, the same for every provider. Tool turns read `tool_call:<names>` / `tool_result:<names>`. */
 export interface Said {
@@ -105,7 +108,17 @@ function openAiChunks(answer: Exclude<Answer, { hang: true }>, n: number): unkno
     const cut = Math.ceil(args.length / 2);
     return [
       delta({ role: "assistant", content: null }),
-      delta({ tool_calls: [{ index: 0, id: `call_${n}`, type: "function", function: { name: answer.call, arguments: "" } }] }),
+      delta({
+        tool_calls: [
+          {
+            index: 0,
+            id: `call_${n}`,
+            type: "function",
+            function: { name: answer.call, arguments: "" },
+            ...(answer.extra ? { extra_content: answer.extra } : {}),
+          },
+        ],
+      }),
       delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(0, cut) } }] }),
       delta({ tool_calls: [{ index: 0, function: { arguments: args.slice(cut) } }] }),
       delta({}, "tool_calls"),

@@ -35,9 +35,12 @@ export interface AssistantMessage {
   toolCalls?: ToolCall[];
   /**
    * The provider's raw answer, sent back as it came. Gemini 3 needs its `Part[]` intact across tool hops:
-   * the parts carry `thoughtSignature`.
+   * the parts carry `thoughtSignature`. Through an OpenAI-compatible gateway, Gemini 3 puts that signature
+   * in a tool call's `extra_content` instead, which must come back on the same call (by call id).
    */
-  native?: { provider: "gemini"; parts: Part[] };
+  native?:
+    | { provider: "gemini"; parts: Part[] }
+    | { provider: "openai"; toolCallExtras: Record<string, Record<string, unknown>> };
 }
 
 export interface ToolResultsMessage {

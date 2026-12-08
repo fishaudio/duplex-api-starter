@@ -153,6 +153,51 @@ describe("OpenAI / OpenAI-compatible Chat Completions", () => {
     ]);
   });
 
+  it("echoes a call's extra_content (Gemini 3's thought_signature behind a gateway) on the next hop, and adds none otherwise", async () => {
+    const signature = { google: { thought_signature: "c2lnLWNvbXBhdA==" } };
+    const chunk = (delta: Record<string, unknown>) => `data: ${JSON.stringify({ choices: [{ index: 0, delta }] })}\n\n`;
+    const { url, bodies } = await rawServer([
+      chunk({
+        tool_calls: [
+          { index: 0, id: "call_a", type: "function", function: { name: "add_item", arguments: '{"item":"Cheeseburger"}' }, extra_content: signature },
+        ],
+      }),
+      chunk({ tool_calls: [{ index: 1, id: "call_b", type: "function", function: { name: "add_item", arguments: '{"item":"Cola"}' } }] }),
+      "data: [DONE]\n\n",
+    ]);
+    const provider = new OpenAIProvider({ apiKey: "k", baseUrl: url, model: "google/gemini-3.8-flash", reasoningEffort: "" });
+    const first = doneOf(await collect(provider, [{ role: "user", text: "A cheeseburger and a cola" }]));
+    expect(first.message.native).toEqual({ provider: "openai", toolCallExtras: { call_a: signature } });
+
+    await collect(provider, [
+      { role: "user", text: "A cheeseburger and a cola" },
+      first.message,
+      {
+        role: "tool",
+        results: [
+          { callId: "call_a", name: "add_item", response: { ok: true } },
+          { callId: "call_b", name: "add_item", response: { ok: true } },
+        ],
+      },
+    ]);
+    const assistant = (bodies[1].messages as Array<Record<string, unknown>>)[2];
+    expect(assistant.tool_calls).toEqual([
+      { id: "call_a", type: "function", function: { name: "add_item", arguments: '{"item":"Cheeseburger"}' }, extra_content: signature },
+      { id: "call_b", type: "function", function: { name: "add_item", arguments: '{"item":"Cola"}' } },
+    ]);
+
+    // A plain OpenAI answer keeps no native data, and its next request carries no extra_content.
+    const plain = await scripted("openai", [{ call: "get_order", args: {} }]);
+    const plainDone = doneOf(await collect(plain.provider, [{ role: "user", text: "What do I have?" }]));
+    expect(plainDone.message).not.toHaveProperty("native");
+    const [, , call] = toOpenAiMessages("s", [{ role: "user", text: "x" }, plainDone.message]);
+    expect(call).toEqual({
+      role: "assistant",
+      content: null,
+      tool_calls: [{ id: plainDone.message.toolCalls![0].id, type: "function", function: { name: "get_order", arguments: "{}" } }],
+    });
+  });
+
   it("says what an HTTP error or a stream error was", async () => {
     const { url } = await rawServer([JSON.stringify({ error: { message: "Incorrect API key provided" } })], 401);
     const provider = new OpenAIProvider({ apiKey: "bad", baseUrl: url, model: "gpt-6-luna", reasoningEffort: "none" });
@@ -213,7 +258,7 @@ describe("Gemini API (Google AI Studio key)", () => {
 
     expect(first.trafficType).toBe("ON_DEMAND");
     expect(first.message.toolCalls).toEqual([{ id: "", name: "lookup_menu", args: { query: "shake", say: "Let me check." } }]);
-    expect(first.message.native?.parts[0]).toMatchObject({ thoughtSignature: "c2lnLTE=" });
+    expect(first.message.native).toMatchObject({ provider: "gemini", parts: [{ thoughtSignature: "c2lnLTE=" }] });
 
     // The next hop sends the model's own parts back unchanged, then the tool's answer.
     await collect(llm.provider, [
