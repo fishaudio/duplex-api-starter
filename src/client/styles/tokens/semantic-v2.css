@@ -1,0 +1,280 @@
+/*
+ * Fish Audio design tokens: Semantic V2 roles. Light in :root, dark in .dark.
+ * Every colour in the app comes from a --fish-v2-* role defined here.
+ */
+:root,
+[data-semantic-v2-force-light="true"] {
+  --fish-v2-progressive-blur-end: #ffffffcc;
+  --fish-v2-progressive-blur-start: #ffffff00;
+  --fish-v2-accent-default: var(--fish-v2-base-coral-coral-500);
+  --fish-v2-action-primary-background-default: var(--fish-v2-base-new-gray-6);
+  --fish-v2-action-primary-background-disabled: var(--fish-v2-base-new-gray-75);
+  --fish-v2-action-primary-background-focus: var(--fish-v2-base-new-gray-11);
+  --fish-v2-action-primary-background-hover: var(--fish-v2-base-new-gray-15);
+  --fish-v2-action-primary-background-pressed: var(--fish-v2-base-new-gray-20);
+  --fish-v2-action-primary-foreground-default: var(
+    --fish-v2-base-white-white-100
+  );
+  --fish-v2-action-primary-foreground-disabled: var(
+    --fish-v2-base-white-white-100
+  );
+  --fish-v2-action-secondary-background-default: var(
+    --fish-v2-base-new-gray-alpha-light-96
+  );
+  --fish-v2-action-secondary-background-disabled: var(
+    --fish-v2-base-new-gray-alpha-light-98
+  );
+  --fish-v2-action-secondary-background-focus: var(
+    --fish-v2-base-new-gray-alpha-light-94
+  );
+  --fish-v2-action-secondary-background-hover: var(
+    --fish-v2-base-new-gray-alpha-light-94
+  );
+  --fish-v2-action-secondary-background-pressed: var(
+    --fish-v2-base-new-gray-alpha-light-90
+  );
+  --fish-v2-action-secondary-foreground-default: var(--fish-v2-text-title);
+  --fish-v2-action-secondary-foreground-disabled: var(--fish-v2-text-disabled);
+  --fish-v2-action-tertiary-background-default: var(
+    --fish-v2-base-black-black-0
+  );
+  --fish-v2-action-tertiary-background-disabled: var(
+    --fish-v2-base-black-black-0
+  );
+  --fish-v2-action-tertiary-background-focus: var(
+    --fish-v2-base-new-gray-alpha-light-98
+  );
+  --fish-v2-action-tertiary-background-hover: var(
+    --fish-v2-base-new-gray-alpha-light-98
+  );
+  --fish-v2-action-tertiary-background-pressed: var(
+    --fish-v2-base-new-gray-alpha-light-96
+  );
+  --fish-v2-action-tertiary-foreground-default: var(--fish-v2-text-subtitle);
+  --fish-v2-action-tertiary-foreground-disabled: var(--fish-v2-text-disabled);
+  --fish-v2-background-default: var(--fish-v2-base-new-gray-99);
+  --fish-v2-background-default-0: #fbfaf900;
+  --fish-v2-background-medium: var(--fish-v2-base-new-gray-96);
+  --fish-v2-background-medium-0: #f6f0ec00;
+  --fish-v2-background-weak: var(--fish-v2-elevated-default);
+  --fish-v2-background-weak-0: #ffffff00;
+  --fish-v2-border-border: var(--fish-v2-base-new-gray-alpha-light-85);
+  --fish-v2-border-border-light: var(--fish-v2-base-new-gray-alpha-light-96);
+  --fish-v2-border-divider: var(--fish-v2-base-new-gray-80);
+  --fish-v2-border-input: var(--fish-v2-base-new-gray-alpha-light-85);
+  --fish-v2-border-input-opaque: #d1cecc;
+  --fish-v2-border-input-focus: var(
+    --fish-v2-action-primary-background-default
+  );
+  --fish-v2-border-input-hover: var(--fish-v2-base-new-gray-alpha-light-60);
+  --fish-v2-elevated-blur: #ffffffcc;
+  --fish-v2-elevated-default: var(--fish-v2-base-white-white-100);
+  --fish-v2-elevated-default-0: #ffffff00;
+  --fish-v2-elevated-medium: var(--fish-v2-base-white-white-100);
+  --fish-v2-elevated-medium-0: #ffffff00;
+  --fish-v2-elevated-strong: var(--fish-v2-base-white-white-100);
+  --fish-v2-elevated-strong-0: #ffffff00;
+  --fish-v2-fill-default: var(--fish-v2-base-new-gray-alpha-light-96);
+  --fish-v2-fill-medium: var(--fish-v2-base-new-gray-alpha-light-94);
+  --fish-v2-fill-strong: var(--fish-v2-base-new-gray-alpha-light-92);
+  --fish-v2-fill-weak: var(--fish-v2-base-new-gray-alpha-light-98);
+  --fish-v2-status-1: #ffffff;
+  --fish-v2-status-danger-error: var(--fish-v2-base-red-red-500);
+  --fish-v2-status-danger-error-background: var(--fish-v2-base-red-red-50);
+  --fish-v2-status-danger-error-border: var(--fish-v2-base-red-red-200);
+  --fish-v2-status-danger-error-disabled: var(--fish-v2-base-red-red-300);
+  --fish-v2-status-danger-error-focus: var(--fish-v2-base-red-red-700);
+  --fish-v2-status-danger-error-foreground: var(--fish-v2-base-red-red-700);
+  --fish-v2-status-danger-error-hover: var(--fish-v2-base-red-red-400);
+  --fish-v2-status-danger-error-pressed: var(--fish-v2-base-red-red-600);
+  --fish-v2-status-info-info: var(--fish-v2-base-blue-blue-500);
+  --fish-v2-status-info-info-background: var(--fish-v2-base-blue-blue-50);
+  --fish-v2-status-info-info-border: var(--fish-v2-base-blue-blue-200);
+  --fish-v2-status-info-info-disabled: var(--fish-v2-base-blue-blue-300);
+  --fish-v2-status-info-info-focus: var(--fish-v2-base-blue-blue-600);
+  --fish-v2-status-info-info-foreground: var(--fish-v2-base-blue-blue-700);
+  --fish-v2-status-info-info-hover: var(--fish-v2-base-blue-blue-400);
+  --fish-v2-status-info-info-pressed: var(--fish-v2-base-blue-blue-600);
+  --fish-v2-status-success-success: var(--fish-v2-base-green-green-500);
+  --fish-v2-status-success-success-background: var(
+    --fish-v2-base-green-green-50
+  );
+  --fish-v2-status-success-success-border: var(--fish-v2-base-green-green-200);
+  --fish-v2-status-success-success-disabled: var(
+    --fish-v2-base-green-green-300
+  );
+  --fish-v2-status-success-success-focus: var(--fish-v2-base-green-green-700);
+  --fish-v2-status-success-success-foreground: var(
+    --fish-v2-base-green-green-700
+  );
+  --fish-v2-status-success-success-hover: var(--fish-v2-base-green-green-400);
+  --fish-v2-status-success-success-pressed: var(--fish-v2-base-green-green-600);
+  --fish-v2-status-warning-warning: var(--fish-v2-base-orange-orange-500);
+  --fish-v2-status-warning-warning-background: var(
+    --fish-v2-base-orange-orange-50
+  );
+  --fish-v2-status-warning-warning-border: var(
+    --fish-v2-base-orange-orange-200
+  );
+  --fish-v2-status-warning-warning-disabled: var(
+    --fish-v2-base-orange-orange-300
+  );
+  --fish-v2-status-warning-warning-focus: var(--fish-v2-base-orange-orange-700);
+  --fish-v2-status-warning-warning-foreground: var(
+    --fish-v2-base-orange-orange-700
+  );
+  --fish-v2-status-warning-warning-hover: var(--fish-v2-base-orange-orange-400);
+  --fish-v2-status-warning-warning-pressed: var(
+    --fish-v2-base-orange-orange-600
+  );
+  --fish-v2-text-body: var(--fish-v2-base-new-gray-6);
+  --fish-v2-text-description: var(--fish-v2-base-new-gray-45);
+  --fish-v2-text-disabled: var(--fish-v2-base-new-gray-75);
+  --fish-v2-text-helper: var(--fish-v2-base-new-gray-60);
+  --fish-v2-text-invert: var(--fish-v2-base-white-white-100);
+  --fish-v2-text-subtitle: var(--fish-v2-base-new-gray-30);
+  --fish-v2-text-title: var(--fish-v2-base-new-gray-4);
+  --fish-v2-utility-bw: #000000;
+  --fish-v2-utility-black: var(--fish-v2-base-black-black-100);
+  --fish-v2-utility-overlay: #00000099;
+  --fish-v2-utility-white: var(--fish-v2-base-white-white-100);
+  --fish-v2-action-tertiary-foreground-hover: var(--fish-v2-text-title);
+}
+
+.dark {
+  --fish-v2-progressive-blur-end: #2a2926cc;
+  --fish-v2-progressive-blur-start: #2a292600;
+  --fish-v2-accent-default: var(--fish-v2-base-coral-coral-500);
+  --fish-v2-action-primary-background-default: var(--fish-v2-base-new-gray-98);
+  --fish-v2-action-primary-background-disabled: var(--fish-v2-base-new-gray-35);
+  --fish-v2-action-primary-background-focus: var(--fish-v2-base-new-gray-96);
+  --fish-v2-action-primary-background-hover: var(--fish-v2-base-new-gray-96);
+  --fish-v2-action-primary-background-pressed: var(--fish-v2-base-new-gray-92);
+  --fish-v2-action-primary-foreground-default: var(
+    --fish-v2-base-black-black-100
+  );
+  --fish-v2-action-primary-foreground-disabled: var(
+    --fish-v2-base-white-white-30
+  );
+  --fish-v2-action-secondary-background-default: var(
+    --fish-v2-base-new-gray-alpha-dark-6
+  );
+  --fish-v2-action-secondary-background-disabled: var(
+    --fish-v2-base-new-gray-alpha-dark-2
+  );
+  --fish-v2-action-secondary-background-focus: var(
+    --fish-v2-base-new-gray-alpha-dark-8
+  );
+  --fish-v2-action-secondary-background-hover: var(
+    --fish-v2-base-new-gray-alpha-dark-8
+  );
+  --fish-v2-action-secondary-background-pressed: var(
+    --fish-v2-base-new-gray-alpha-dark-11
+  );
+  --fish-v2-action-secondary-foreground-default: var(--fish-v2-text-title);
+  --fish-v2-action-secondary-foreground-disabled: var(--fish-v2-text-disabled);
+  --fish-v2-action-tertiary-background-default: var(
+    --fish-v2-base-white-white-0
+  );
+  --fish-v2-action-tertiary-background-disabled: var(
+    --fish-v2-base-white-white-0
+  );
+  --fish-v2-action-tertiary-background-focus: var(
+    --fish-v2-base-new-gray-alpha-dark-4
+  );
+  --fish-v2-action-tertiary-background-hover: var(
+    --fish-v2-base-new-gray-alpha-dark-4
+  );
+  --fish-v2-action-tertiary-background-pressed: var(
+    --fish-v2-base-new-gray-alpha-dark-8
+  );
+  --fish-v2-action-tertiary-foreground-default: var(--fish-v2-text-subtitle);
+  --fish-v2-action-tertiary-foreground-disabled: var(--fish-v2-text-disabled);
+  --fish-v2-background-default: var(--fish-v2-base-new-gray-6);
+  --fish-v2-background-default-0: #1d1d1c00;
+  --fish-v2-background-medium: var(--fish-v2-base-new-gray-4);
+  --fish-v2-background-medium-0: #16161600;
+  --fish-v2-background-weak: var(--fish-v2-elevated-default);
+  --fish-v2-background-weak-0: #24232100;
+  --fish-v2-border-border: var(--fish-v2-base-new-gray-alpha-dark-15);
+  --fish-v2-border-border-light: var(--fish-v2-base-new-gray-alpha-dark-6);
+  --fish-v2-border-divider: var(--fish-v2-base-new-gray-20);
+  --fish-v2-border-input: var(--fish-v2-base-new-gray-alpha-dark-15);
+  --fish-v2-border-input-opaque: var(--fish-v2-base-new-gray-alpha-dark-20);
+  --fish-v2-border-input-focus: var(
+    --fish-v2-action-primary-background-default
+  );
+  --fish-v2-border-input-hover: var(--fish-v2-base-new-gray-alpha-dark-40);
+  --fish-v2-elevated-blur: #242321cc;
+  --fish-v2-elevated-default: var(--fish-v2-base-new-gray-8);
+  --fish-v2-elevated-default-0: #24232100;
+  --fish-v2-elevated-medium: var(--fish-v2-base-new-gray-11);
+  --fish-v2-elevated-medium-0: #2b2a2900;
+  --fish-v2-elevated-strong: var(--fish-v2-base-new-gray-15);
+  --fish-v2-elevated-strong-0: #33313000;
+  --fish-v2-fill-default: var(--fish-v2-base-new-gray-alpha-dark-4);
+  --fish-v2-fill-medium: var(--fish-v2-base-new-gray-alpha-dark-6);
+  --fish-v2-fill-strong: var(--fish-v2-base-new-gray-alpha-dark-8);
+  --fish-v2-fill-weak: var(--fish-v2-base-new-gray-alpha-dark-2);
+  --fish-v2-status-1: #ffffff;
+  --fish-v2-status-danger-error: var(--fish-v2-base-red-red-500);
+  --fish-v2-status-danger-error-background: var(--fish-v2-base-red-red-950);
+  --fish-v2-status-danger-error-border: var(--fish-v2-base-red-red-900);
+  --fish-v2-status-danger-error-disabled: var(--fish-v2-base-red-red-900);
+  --fish-v2-status-danger-error-focus: var(--fish-v2-base-red-red-600);
+  --fish-v2-status-danger-error-foreground: var(--fish-v2-base-red-red-600);
+  --fish-v2-status-danger-error-hover: var(--fish-v2-base-red-red-800);
+  --fish-v2-status-danger-error-pressed: var(--fish-v2-base-red-red-700);
+  --fish-v2-status-info-info: var(--fish-v2-base-blue-blue-500);
+  --fish-v2-status-info-info-background: var(--fish-v2-base-blue-blue-950);
+  --fish-v2-status-info-info-border: var(--fish-v2-base-blue-blue-900);
+  --fish-v2-status-info-info-disabled: var(--fish-v2-base-blue-blue-900);
+  --fish-v2-status-info-info-focus: var(--fish-v2-base-blue-blue-600);
+  --fish-v2-status-info-info-foreground: var(--fish-v2-base-blue-blue-300);
+  --fish-v2-status-info-info-hover: var(--fish-v2-base-blue-blue-800);
+  --fish-v2-status-info-info-pressed: var(--fish-v2-base-blue-blue-700);
+  --fish-v2-status-success-success: var(--fish-v2-base-green-green-500);
+  --fish-v2-status-success-success-background: var(
+    --fish-v2-base-green-green-950
+  );
+  --fish-v2-status-success-success-border: var(--fish-v2-base-green-green-900);
+  --fish-v2-status-success-success-disabled: var(
+    --fish-v2-base-green-green-900
+  );
+  --fish-v2-status-success-success-focus: var(--fish-v2-base-green-green-600);
+  --fish-v2-status-success-success-foreground: var(
+    --fish-v2-base-green-green-600
+  );
+  --fish-v2-status-success-success-hover: var(--fish-v2-base-green-green-800);
+  --fish-v2-status-success-success-pressed: var(--fish-v2-base-green-green-700);
+  --fish-v2-status-warning-warning: var(--fish-v2-base-orange-orange-500);
+  --fish-v2-status-warning-warning-background: var(
+    --fish-v2-base-orange-orange-950
+  );
+  --fish-v2-status-warning-warning-border: var(
+    --fish-v2-base-orange-orange-900
+  );
+  --fish-v2-status-warning-warning-disabled: var(
+    --fish-v2-base-orange-orange-900
+  );
+  --fish-v2-status-warning-warning-focus: var(--fish-v2-base-orange-orange-600);
+  --fish-v2-status-warning-warning-foreground: var(
+    --fish-v2-base-orange-orange-600
+  );
+  --fish-v2-status-warning-warning-hover: var(--fish-v2-base-orange-orange-800);
+  --fish-v2-status-warning-warning-pressed: var(
+    --fish-v2-base-orange-orange-700
+  );
+  --fish-v2-text-body: var(--fish-v2-base-new-gray-85);
+  --fish-v2-text-description: var(--fish-v2-base-new-gray-65);
+  --fish-v2-text-disabled: var(--fish-v2-base-new-gray-35);
+  --fish-v2-text-helper: var(--fish-v2-base-new-gray-50);
+  --fish-v2-text-invert: var(--fish-v2-base-white-white-100);
+  --fish-v2-text-subtitle: var(--fish-v2-base-new-gray-80);
+  --fish-v2-text-title: var(--fish-v2-base-new-gray-90);
+  --fish-v2-utility-bw: #ffffff;
+  --fish-v2-utility-black: var(--fish-v2-base-black-black-100);
+  --fish-v2-utility-overlay: #00000099;
+  --fish-v2-utility-white: var(--fish-v2-base-white-white-100);
+  --fish-v2-action-tertiary-foreground-hover: var(--fish-v2-text-title);
+}
